@@ -2,23 +2,13 @@
 //! modulation, ADSR shapes with a dot per active voice, and the LFO cycle with a phase marker.
 //! Pure, in 0 to 1 plot coordinates (x right, y up).
 //!
-//! The modulation constants and LFO shapes mirror `src/core/dsp/modulation.ts`, which the engine
-//! also uses, so what the plots draw is what the engine does.
-
-use std::f64::consts::PI;
+//! The modulation constants and LFO shapes live in [`crate::modulation`], which the engine
+//! (`synth-dsp`) also uses, so what the plots draw is what the engine does.
 
 use crate::contracts::engine::{EnvPosition, EnvStage, VoiceState};
 use crate::params::{LfoDestination, LfoShape, PatchParams};
 
-/// Filter envelope at +100% sweeps this many cents (6 octaves).
-pub const FILTER_ENV_CENTS: f64 = 6.0 * 1200.0;
-/// Full LFO depth on the cutoff sweeps ±4 octaves.
-pub const LFO_CUTOFF_CENTS: f64 = 4800.0;
-/// Decay and release cover 60 dB of their distance in the stated time (the engine's RT60).
-pub const LN_1000: f64 = 6.907_755_278_982_137;
-
-/// Fixed staircase drawn for sample-and-hold, which is random in the engine.
-pub const SH_STAIRCASE: [f64; 8] = [0.6, -0.3, 0.9, -0.8, 0.2, -0.5, 0.7, -0.1];
+pub use crate::modulation::{FILTER_ENV_CENTS, LFO_CUTOFF_CENTS, LN_1000, SH_STAIRCASE};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -26,25 +16,7 @@ pub struct Point {
     pub y: f64,
 }
 
-/// LFO value (-1 to 1) at cycle position `phase`, matching the engine's waveforms: all start at
-/// 0 except the square (+1), and the first half-cycle is positive.
-pub fn lfo_value(shape: LfoShape, phase: f64) -> f64 {
-    let p = phase - phase.floor();
-    match shape {
-        LfoShape::Sine => (2.0 * PI * p).sin(),
-        LfoShape::Triangle if p < 0.25 => 4.0 * p,
-        LfoShape::Triangle if p < 0.75 => 2.0 - 4.0 * p,
-        LfoShape::Triangle => 4.0 * p - 4.0,
-        LfoShape::Sawtooth if p < 0.5 => 2.0 * p,
-        LfoShape::Sawtooth => 2.0 * p - 2.0,
-        LfoShape::Square if p < 0.5 => 1.0,
-        LfoShape::Square => -1.0,
-        LfoShape::SampleHold => {
-            let n = SH_STAIRCASE.len();
-            SH_STAIRCASE[((p * n as f64).floor() as usize).min(n - 1)]
-        }
-    }
-}
+pub use crate::modulation::lfo_value;
 
 // Filter
 

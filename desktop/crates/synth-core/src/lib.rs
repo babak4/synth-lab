@@ -8,6 +8,7 @@ pub mod db;
 pub mod history;
 pub mod mixing;
 pub mod mock;
+pub mod modulation;
 pub mod params;
 pub mod piano_roll;
 pub mod pitch;
