@@ -60,6 +60,19 @@ fn tremolo(gain: f64, lfo: f64) -> f64 {
     1.0 + gain * (lfo - 1.0)
 }
 
+/// Glide `param` to `target` from time `at` (not before `now`, the next sample to render) with a
+/// [`SMOOTH_S`]`/3` time constant. A change that starts now, with nothing scheduled later, first
+/// folds the curve so far into a constant: `SmoothedParam::prune` keeps target curves, so a chain
+/// of targets would otherwise fill its event list.
+fn glide(param: &mut SmoothedParam, target: f64, at: f64, now: f64) {
+    let at = at.max(now);
+    if at == now && param.events().iter().all(|e| e.time() <= at) {
+        let v = param.value_at(at);
+        param.set_value(v);
+    }
+    param.set_target_at_time(target, at, SMOOTH_S / 3.0);
+}
+
 /// Per-sample outputs of [`Lfo::process_mod`]. All slices must have the same length.
 #[derive(Debug)]
 pub struct ModOutputs<'a> {
@@ -215,7 +228,7 @@ impl Lfo {
         self.phase0 = self.phase_at(at);
         self.t0 = at;
         self.settings.rate_hz = hz;
-        self.rate.set_target_at_time(hz, at, SMOOTH_S / 3.0);
+        glide(&mut self.rate, hz, at, self.next_t);
     }
 
     pub fn set_depth(&mut self, depth: f64, at: f64) {
@@ -279,7 +292,7 @@ impl Lfo {
 
     fn route(&mut self, at: f64) {
         for (param, d) in self.depths.iter_mut().zip(DESTINATIONS) {
-            param.set_target_at_time(Self::depth_gain(&self.settings, d), at, SMOOTH_S / 3.0);
+            glide(param, Self::depth_gain(&self.settings, d), at, self.next_t);
         }
     }
 
