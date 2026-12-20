@@ -1,0 +1,553 @@
+# Synth Lab in Rust: macOS desktop port plan
+
+Source: GitHub issue #1, "Rewrite the app in Rust". Goal: turn the browser app into a native macOS desktop app written in Rust, port it in small, testable steps, and let several agents work in parallel where the dependencies allow.
+
+This plan reuses the conventions of `synth-lab-implementation-plan.md` (the "JS plan"): task IDs, ★ for high-risk tasks that need a fresh-context review, the S/M/L/XL complexity scale (section 1.3 of the JS plan) and the same model policy (section 1.4: Sonnet 5.5 for design-heavy work, Haiku 5.5 for mechanical work, no Opus). Rust tasks are prefixed `R` (R0.1, R2.4 …) so they never collide with the JS plan's `T` IDs. Where a Rust task ports a JS task, the JS ID is named so the agent can read the "As built" notes there.
+
+The owner is learning Rust through this port. Each phase names the Rust ideas it exercises, and section 9 suggests which tasks are worth writing by hand rather than handing to an agent.
+
+---
+
+## 1. Summary of decisions
+
+| Area | Decision | Why (details in section 2) |
+| --- | --- | --- |
+| GUI | **egui + eframe 0.37** (wgpu renderer) | Pure Rust, most mature and most used Rust GUI; immediate mode suits a synth where knobs, scopes, envelope dots and the piano roll redraw constantly; free-form painting is first-class; AccessKit (VoiceOver) built in; `egui_kittest` gives headless UI tests that query the accessibility tree, which replaces Testing Library and most Playwright specs |
+| Audio I/O | **cpal 0.18** (CoreAudio on macOS) | The standard cross-platform audio output crate; the callback already runs on CoreAudio's real-time thread |
+| DSP | **Hand-written** in a `synth-dsp` crate, no DSP framework | Web Audio nodes (biquad, oscillator, waveshaper, convolver) become plain Rust structs. Writing them is the best Rust learning in the project, gives exact control over the behaviour the JS app already pins down (analytic envelopes, PolyBLEP pulse, grid-exact delay), and keeps the audio thread allocation-free. `fundsp` was considered and rejected (section 2.3) |
+| UI to audio bridge | **Lock-free SPSC queues** (`rtrb`) carrying timestamped commands; a return queue for deallocation; atomics and `triple_buffer` for meters, voice states and scope data | The audio callback must never lock, allocate, free or block |
+| Convolution reverb | `realfft` (on `rustfft`) with a hand-written uniformly partitioned convolver | Keeps the shared `ReverbHub` design from `docs/performance.md`, with a fixed per-block cost |
+| Serialisation | `serde` + `serde_json`; YAML front-matter via `serde_yaml_ng` (maintained fork of the deprecated `serde_yaml`; check it is still maintained when R0.1 starts) | Existing presets, `.synthlab.json` projects and `content/help/` files load unchanged |
+| Markdown | `pulldown-cmark` for parsing; help rendered by our own egui renderer (or `egui_commonmark` as a starting point) | Help needs custom blocks (`::diagram{…}`, glossary terms, "Try this" buttons) that a stock renderer does not know |
+| Storage | Files under `~/Library/Application Support/Synth Lab/` found with `directories`; atomic writes (write temp, then rename) | Replaces IndexedDB (`idb-keyval`) |
+| File dialogs | `rfd` | Native open and save panels |
+| Errors | `thiserror` in library crates, `anyhow` in the app binary | Standard pairing |
+| Logging | `log` + `env_logger` (never from the audio thread) | |
+| Tests | `cargo test`, `proptest` (allocator fuzzing, undo property test), `insta` (golden snapshots), `egui_kittest` (UI), `assert_no_alloc` (audio thread), `criterion` (benchmarks) | Each maps onto an existing test layer (section 6) |
+| Lint and format | `cargo clippy -- -D warnings`, `rustfmt`, `cargo deny` | |
+| Packaging | `cargo-packager` (or `cargo-bundle`) to build `Synth Lab.app` and a `.dmg`; universal binary (`aarch64` + `x86_64`) via `lipo`; `codesign` + `notarytool` | macOS distribution needs a signed, notarised bundle |
+| Where the code lives | A Cargo workspace in `desktop/` in **this** repository | The JS app stays runnable as the reference while the port happens, and `content/help/` and `src/presets/factory-presets.json` are shared rather than copied |
+| MIDI | Not in the port (the JS plan defers Web MIDI to v1.1); `midir` when it comes | |
+
+---
+
+## 2. Research: why these frameworks
+
+### 2.1 What the GUI has to do
+
+The UI requirements come from the existing app, not from a generic desktop app:
+
+- **Many custom, animated controls:** knobs, sliders with typed values (T2.6), envelope and filter plots with moving dots (T2.4), an oscilloscope, spectrum analyser and level meter at 60 fps (T2.3), animated help diagrams (T4.5).
+- **A canvas piano roll** with 5,000+ notes, zoom, scroll, hit-testing, box selection and keyboard-only editing (T5.3a, T5.3b).
+- **Text-heavy help drawer** with markdown, glossary tooltips and back/forward navigation (T4.1).
+- **Keyboard-first input:** physical key positions for the note keyboard (QWERTY, AZERTY and QWERTZ all work), key up and key down events, focus management and `?`/Esc/arrow-key arbitration.
+- **Accessibility:** accessible names on every control, a polite status region for the piano roll, VoiceOver on macOS.
+- **Testable headless**, because the JS app's quality rests on tests that assert app state and accessible names, not pixels.
+
+### 2.2 GUI frameworks compared
+
+| Framework (late 2026) | Model | Custom drawing | Accessibility | Headless tests | Fit for Synth Lab |
+| --- | --- | --- | --- | --- | --- |
+| **egui / eframe 0.37** | Immediate mode, plain Rust | `Painter` API: shapes, paths, meshes, text; trivial to draw scopes, knobs, the piano roll | AccessKit always on; 0.37 tests fail on inputs without accessible names | `egui_kittest`: drive the app, query by role and label, optional snapshots | **Best fit.** Most used Rust GUI by far, fastest to learn, widely used for audio tools (it is one of the standard editor UIs for `nih-plug` audio plugins). Styling needs care to look polished |
+| Iced 0.14 | Elm architecture (state, message, update, view), retained | `Canvas` widget with caching | Not yet shipped in a release | Headless and end-to-end testing added in 0.14 | Strong runner-up. Clean architecture, but still pre-1.0 with long gaps between releases, and no released accessibility |
+| Slint 1.x | Own `.slint` markup plus Rust logic | `Path` element; no general immediate canvas, so a 5,000-note piano roll would need a software-rendered image | Good | Testing backend | Polished and stable, but the custom drawing this app needs is awkward, much of the UI would be written in Slint's language rather than Rust, and the open-source licence is GPLv3 (commercial otherwise) |
+| Dioxus 0.7 | React-like `rsx!` components; desktop renders in a webview | HTML canvas in the webview | Browser accessibility | Limited | Familiar to a React developer, but on desktop it is still a webview, and the API changes often |
+| Tauri 2 | Rust backend, the existing React UI in a system webview | Unchanged | Unchanged | Unchanged | The fastest route to a Mac app (keep the React UI, move audio to Rust), but most of the code stays TypeScript, which defeats the aim of learning Rust. Kept as a fallback (section 10) |
+| Vizia | Retained, CSS-styled, built for audio plugins | Good | AccessKit | Limited | Purpose-built for audio UIs, but a much smaller community and documentation than egui |
+| GPUI (Zed) | Retained, GPU-native | Good | Partial | Limited | Fast, but built around Zed's needs, pre-1.0 and lightly documented for outside use |
+
+**Choice: egui + eframe.** The deciding factors are first-class custom painting (most of this UI is custom), built-in accessibility with test assertions on it, a test harness that can stand in for both the jsdom tests and most Playwright specs, the largest community and examples, and a gentle learning curve: immediate mode means UI code is ordinary Rust functions over state, with no framework lifetimes or message types to learn before the first window appears.
+
+**Known costs of egui, planned for:**
+
+- *Layout:* immediate mode lays out in one pass. The fixed-viewport tabbed layout (T2.7) is built from egui side, top and bottom panels, `egui_extras::StripBuilder` and explicit sizes, not a CSS container query. R4.2 owns this.
+- *Look:* the default theme looks like a developer tool. R4.1 defines the theme tokens once (colours, spacing, fonts); the Serum-style theme (JS plan phase 7) becomes a later restyle of those tokens.
+- *Redraw cost:* egui redraws the whole window when anything changes. It only repaints on input or when asked, so the app requests repaints at 60 fps only while sound is playing or something is animating. The piano roll culls notes to the visible area (the JS geometry code already does this).
+
+### 2.3 Audio stack
+
+| Need | Options considered | Choice |
+| --- | --- | --- |
+| Output device | `cpal`, raw `coreaudio-rs`, `rodio` (a player built on cpal) | **cpal 0.18**: cross-platform, exposes the real-time callback directly; `rodio` hides it |
+| DSP building blocks | `fundsp` 0.23 (graph combinators), `dasp`, hand-written | **Hand-written.** `fundsp` is excellent for sketching sounds, but its graph notation hides exactly the behaviour this app must control and test: per-voice envelopes modelled analytically (`voice/envelope.ts`), parameter smoothing in registry units, stealing fades, the PolyBLEP pulse and the grid-exact stereo delay. The JS code is a precise specification for each of these, and porting them one struct at a time is ideal Rust practice |
+| Thread communication | `rtrb`, `ringbuf`, `crossbeam-channel` (allocates), `arc-swap`, `basedrop` | **`rtrb`** for commands in and garbage out; **`triple_buffer`** for "latest value" data (voice states, meter); `std::sync::atomic` for flags and single values |
+| FFT | `rustfft`, `realfft` | **`realfft`** for the spectrum analyser and the partitioned convolver |
+| Allocation checks | `assert_no_alloc` | Wrap the audio callback in debug builds and in tests |
+
+**The big architectural change** (section 3.3): Web Audio is a graph of nodes with automation scheduled on `AudioParam`s, and the browser renders it. In Rust the app renders every sample itself, in blocks, in its own callback. That removes several browser workarounds the JS code carries (the 128-frame start quantum in Chromium, the extra render quantum in `DelayNode` feedback loops, missing `cancelAndHoldAtTime` in Firefox) and lets the sequencer run *inside* the audio callback, sample-accurate, instead of as a lookahead scheduler on a timer.
+
+---
+
+## 3. Target architecture
+
+### 3.1 Workspace layout
+
+```
+desktop/
+  Cargo.toml                 # workspace; shared lints, edition 2024, MSRV pinned
+  rust-toolchain.toml
+  crates/
+    synth-core/              # pure logic, no I/O, no audio, no GUI   (ports src/core/)
+      src/params/            # registry, scales, units, parsing typed values
+      src/contracts/         # Patch, Project, Note, Track, EngineCommand, EngineView (LOCKED, like T0.2)
+      src/history.rs         # undo/redo
+      src/piano_roll/        # geometry, snap, hit-test, edit ops, overlap
+      src/sequencer_plan.rs  # tick/second maths, loop logic, PPQ 960
+      src/mixing.rs, project_ops.rs, project_file.rs, viz/plots.rs, ...
+    synth-dsp/               # sample processing, allocation-free, no I/O (ports src/audio/ minus the host)
+      src/osc/, filter/, envelope.rs, lfo.rs, voice.rs, allocator.rs,
+      src/effects/ (distortion, delay, reverb, reverb_hub), engine.rs, mixer.rs,
+      src/sequencer.rs, metronome.rs, master.rs, analysis.rs
+      src/render.rs          # offline render API used by tests and benchmarks
+    synth-audio/             # cpal host, real-time thread, queues, device handling
+    synth-state/             # app state stores and their logic (ports src/state/), no egui
+    synth-content/           # help loader, markdown model, validator (ports src/content/)
+    synth-ui/                # egui widgets, panels, piano roll, help drawer; depends on core, state, content
+    synth-app/               # the binary: composition root (ports app/runtime.ts), menus, windows
+  xtask/                     # cargo xtask: check-content, golden-update, bundle, notarise
+  tests/golden/              # new Rust golden files (not the JS ones; see 6.2)
+```
+
+**The layer rule becomes a compile-time rule.** `synth-ui` does not list `synth-dsp` or `synth-audio` as dependencies, so it *cannot* import them; no lint is needed. The only bridges are the traits and command types in `synth-core::contracts`, exactly as `src/core/contracts/` is today. `synth-app` is the only crate that depends on everything, like `app/runtime.ts`.
+
+`synth-core` and `synth-dsp` build and test with plain `cargo test` on any machine, with no audio device, the way the `unit` Vitest project does.
+
+### 3.2 The parameter registry
+
+`registry.ts` is the single source of truth today, with an exhaustive `ROUTES` map that fails to compile when a parameter is unrouted. The Rust version keeps both properties:
+
+- One `macro_rules!` table (or a `build.rs` that reads a data file) defines every parameter once and generates: `enum ParamId` (one variant per parameter, `serde` name equal to today's id string such as `"filter-cutoff"`), a `static REGISTRY: [ParamDef; N]` with range, default, scale, unit, step, smoothing, stage, section and help id, and `struct Patch` with one typed field per parameter.
+- Enum-valued parameters (`filter-type`, `lfo-shape` …) become Rust enums.
+- The engine routes parameters with a `match` on `ParamId` with no `_` arm, so adding a parameter fails to compile until it is routed, which is what `ROUTES` does today.
+- `Patch` serialises to today's JSON shape (`{"schemaVersion":1,"name":…,"params":{"filter-cutoff":180,…}}`, missing keys meaning the default), so `src/presets/factory-presets.json` and existing `.synthlab.json` files load unchanged. A test loads every factory preset.
+
+Values stay in registry units (Hz, seconds, fractions for `%`, dB for master), as `CLAUDE.md` requires.
+
+### 3.3 Threads and the engine
+
+```
+ UI thread (egui, ~60 fps when animating)          Audio thread (cpal callback, every ~128 to 512 frames)
+ ─────────────────────────────────────────          ───────────────────────────────────────────────
+ widgets → synth-state stores                       drain command queue → apply at exact sample offsets
+   │ EngineCommand { at: SampleTime, kind }  ──rtrb──►  sequencer (reads current SequencerPlan)
+   │ SetPlan(Box<SequencerPlan>)            ──rtrb──►  per track: voices → mix → distortion → delay
+   │                                                    → post-fader send → ReverbHub
+   ◄──rtrb── old Box<…> returned for dropping            master gain → limiter → analysis taps
+   ◄──triple_buffer── voice states, LFO phase, playhead
+   ◄──rtrb (f32 frames)── scope/spectrum samples
+   ◄──atomics── meter peak/RMS/clip, audio clock
+```
+
+- **Time** stays audio-clock seconds at the API (`CLAUDE.md` convention) and becomes a sample frame counter inside the engine. The UI reads the current audio time from an atomic the callback updates each block.
+- **Commands** (`NoteOn`, `NoteOff`, `Sustain`, `AllNotesOff`, `SetParam`, `LoadPatch`, `SetTempo`, track add/remove/gain/mute/solo, transport) are small `Copy` values in a fixed-capacity queue. The callback splits each block at command timestamps, so events are sample-accurate.
+- **Nothing is allocated or freed on the audio thread.** Voices, delay lines and convolver partitions are preallocated. A new track's engine, a new `SequencerPlan` or a new reverb impulse is built on the UI thread, sent as a `Box`, and the replaced one is sent back through a return queue to be dropped on the UI thread. `assert_no_alloc` enforces this in debug builds and tests.
+- **The `SynthEngine` trait** in `synth-core::contracts` keeps today's method names (`note_on`, `set_param`, `load_patch`, `voice_states` …). Its real implementation in `synth-app` turns calls into commands; `MockEngine` in `synth-core` records them for UI and state tests, as `core/mock/` does today.
+- **Sequencer on the audio thread.** The pure `SequencerPlan` (T5.2's design: no chasing, loop wrap rules, count-in, metronome) is evaluated per block inside the callback. There is no lookahead window and no timer worker. Live edits replace the plan through the queue and take effect on the next block (a few milliseconds).
+- **Envelopes** keep the analytic model. In Rust the envelope *is* the analytic model (the engine computes each sample from it), and the UI's envelope dots use the same `synth-core::viz` functions as today.
+
+### 3.4 Web Audio to Rust mapping
+
+| Today (Web Audio, `src/audio/`) | Rust (`synth-dsp`) | Notes |
+| --- | --- | --- |
+| `OscillatorNode` saw/triangle/sine/square | PolyBLEP oscillators | Band-limited; match Web Audio's phase and level conventions so presets sound the same |
+| `pulse-osc.worklet.js` (PolyBLEP PWM) | Same algorithm, direct port | |
+| `sh-lfo.worklet.js`, `LfoUnit` | `Lfo` struct (shapes, rate, tempo sync, retrigger) | |
+| Noise buffer (`voice/noise.ts`) | Seeded PRNG noise | Deterministic for tests |
+| `BiquadFilterNode` (k-rate, detune in cents) | RBJ biquad using the **same formulas the Web Audio spec gives**, coefficients updated per block (k-rate) with smoothing | Keeps filter curves identical, so the response-curve plot and help text stay true |
+| `GainNode` + `AudioParam` automation | `SmoothedParam` (linear and exponential ramps, set-at-time) | |
+| `Envelope` (analytic) | `Envelope` (same model) | Port `envelope.test.ts` cases unchanged |
+| `VoiceAllocator` (pure policy) | `VoiceAllocator` | Pure; move to `synth-core` or keep in `synth-dsp`; port its fuzz tests to `proptest` |
+| `WaveShaperNode` tanh, 4× oversampling | tanh shaper with 4× polyphase oversampling | |
+| `delay.worklet.js` stereo/ping-pong | Same algorithm | The Chromium quantum workaround is no longer needed; echoes are exactly on the grid |
+| `ConvolverNode` + `ReverbHub` | Uniformly partitioned FFT convolver, one per size, shared by all tracks; procedural impulses from `impulse.ts` (same seeded PRNG) | Keep "convolvers exist only while a send is attached" |
+| Master chain (gain → limiter → clipper → analyser) | Same chain | |
+| `AnalyserNode` | `Analyser` on the UI thread from scope samples: Blackman window, smoothing 0.8, dB range like `AnalyserNode` | So `AnalyserLike` consumers port unchanged |
+| `TrackMixer` | `Mixer` with ramped gains; mute beats solo, −60 dB is silence (`core/mixing.ts`) | |
+| `Sequencer` + `timer.worker.ts` | `Sequencer` inside the callback | No timer, no lookahead |
+| `AudioContext` lifecycle (`host.ts`) | `synth-audio::Host`: device open, start/stop, sample-rate change, device lost and reconnect | macOS does not need a user gesture before audio, but keep an explicit "audio on/off" control |
+
+### 3.5 Other web pieces
+
+| Today | Rust |
+| --- | --- |
+| Zustand stores (`createStore`) | Plain structs in `synth-state` with methods and a change counter or small observer list; one `AppState` owned by the app and passed to UI functions as `&mut` |
+| `EventBus` | A typed `enum AppEvent` and a small bus in `synth-core`, or direct calls into a `NoteRouter`; keep "sequencer notes are not routed" |
+| `ServicesContext` | A `Services` struct of trait objects passed down to panels |
+| Zod schemas | `serde` derive + `validate()` methods returning friendly errors (`thiserror`) |
+| `idb-keyval` autosave | Debounced autosave to files (500 ms, 5 s max wait, flush on quit), corrupt file copied to `project.backup.json` as today |
+| `requestAnimationFrame` loop | egui's frame; `ctx.request_repaint()` only while playing or animating |
+| `KeyboardEvent.code` | `egui::Event::Key { physical_key, pressed, repeat, modifiers }` |
+| `window.__synth` for e2e tests | `egui_kittest` harness with direct access to `AppState` |
+| Vite dev server | `cargo run -p synth-app`; optional hot reload of UI code with `hot-lib-reloader` later, not required |
+
+---
+
+## 4. How to use this plan
+
+### 4.1 Roles
+
+Same as the JS plan section 1.1. The **orchestrator** owns this file, the locked contracts (R0.2, R0.3) and merging. **Implementer agents** take one task each on their own branch or worktree (`rust/<ID>-<slug>`). A **reviewer agent** with fresh context reviews every ★ task. The **human** listens (A/B against the JS app), measures on an M1, signs and notarises releases, and writes the tasks they want to learn from (section 9).
+
+### 4.2 Rules for every agent
+
+1. Read this plan, the JS source the task ports (and the JS plan's "As built" notes for the matching `T` task), and `desktop/crates/synth-core/src/contracts/` before writing code.
+2. Do not change `synth-core::contracts` or `synth-core::params` without the orchestrator.
+3. Port behaviour, not structure: Rust idioms (enums, `match`, ownership, iterators) over a line-by-line transliteration. Port the JS tests first, then make them pass.
+4. Done means: acceptance criteria pass and `cargo xtask check` passes (fmt, clippy `-D warnings`, `cargo test --workspace`, content check).
+5. No `unsafe` outside `synth-audio`, and none there without a comment and a review.
+6. No allocation, locking, logging or I/O on the audio thread.
+7. Do not change the JS app unless the task says so. It is the reference.
+8. Report what changed, what is left, and any contract change request.
+
+### 4.3 Definition of parity
+
+A Rust task that ports a feature is done when the feature behaves as described in the README and the matching JS "As built" note. For sound, parity means **measured** equality, not bit-identical output: pitch, spectrum peaks, envelope timings, filter response and loudness within stated tolerances, and an A/B listen by the human for each phase 2 milestone.
+
+---
+
+## 5. Phases and tasks
+
+Complexity S/M/L/XL as in the JS plan. "Rust ideas" lists what the task teaches.
+
+### Phase R0: Foundations
+
+#### R0.1 Workspace scaffold and CI
+- **Deliverables:** `desktop/` workspace with the crates in 3.1 (empty but compiling), `rust-toolchain.toml`, workspace lints (`clippy::pedantic` where sensible, `unsafe_code = "forbid"` except `synth-audio`), `rustfmt.toml`, `cargo deny` config, `xtask` with `check`; a CI job on `macos-latest` running `cargo xtask check`; a `make desktop` target; a "hello window" in `synth-app` with eframe.
+- **Acceptance:** `cargo xtask check` passes locally and in CI; `cargo run -p synth-app` opens a window.
+- **Complexity:** S · **Model:** Haiku 5.5, low effort
+- **Rust ideas:** Cargo workspaces, crates, features, editions, clippy.
+
+#### R0.2 Parameter registry and Patch ★ (LOCKED once merged)
+- **Ports:** `src/core/params/`, `src/core/contracts/patch.ts` (T0.2)
+- **Deliverables:** the macro-generated registry (3.2): `ParamId`, `ParamDef`, `REGISTRY`, typed `Patch` with defaults, scales (linear, log, …) and their inverse, unit formatting and typed-value parsing (`2.5k`, `300 ms`, `-6 dB`, from T2.6's control logic), `serde` round-trip in today's JSON shape.
+- **Acceptance:** every factory preset in `src/presets/factory-presets.json` loads and re-serialises to equivalent JSON; a test compares the Rust registry with a JSON dump of the TS registry (generated once by a small `tsx` script) so ranges, defaults and ids match exactly; scale and parse tests ported from the TS tests.
+- **Complexity:** M · **Model:** Sonnet 5.5, high effort (★ review)
+- **Rust ideas:** enums, `macro_rules!`, `serde` derive, `const`/`static`, traits for scales.
+
+#### R0.3 Engine, project and event contracts ★ (LOCKED once merged)
+- **Ports:** `src/core/contracts/engine.ts`, `project.ts`, `events.ts` (T0.2)
+- **Deliverables:** `SynthEngine`, `AudioHost`, `TrackMixer` traits; `EngineCommand` enum; `VoiceState`, `EnvPosition`, `MeterReading`; `Project`, `Track`, `Note`, `TimeSignature` with `PPQ = 960`, `MAX_TRACKS = 8` and `serde` matching `.synthlab.json`; `AppEvent` bus; `MockEngine` and `MockAudioHost`.
+- **Acceptance:** a saved `.synthlab.json` from the JS app loads, validates and re-saves equivalently; `MockEngine` records commands; the traits are object-safe.
+- **Complexity:** M · **Model:** Sonnet 5.5, high effort (★ review)
+- **Rust ideas:** traits and trait objects, `Send`/`Sync`, newtypes (`Ticks`, `Seconds`, `SampleTime`).
+
+### Phase R1: Pure core (high parallelism)
+
+All R1 tasks depend only on R0.2 and R0.3, touch separate modules, and can run at the same time. Each ports the TS module *and its tests*.
+
+| ID | Task | Ports (JS) | Complexity | Model / effort |
+| --- | --- | --- | --- | --- |
+| R1.1 | Undo/redo `History<T>` with coalescing, groups, `remove_where`; property test "random edits then full undo returns the start state" | `core/history.ts` (T5.4) | M | Sonnet, medium |
+| R1.2 | Tick/second maths and `SequencerPlan` (loop wrap, no chasing, count-in, song end) | `core/sequencer-plan.ts` (T5.2) | L ★ | Sonnet, high |
+| R1.3 | Piano-roll geometry: viewport, zoom, scroll, fit to notes, culling, snap (1/1 to 1/32, triplets, off) | `core/piano-roll/viewport.ts`, `snap.ts` (T5.3a) | M | Sonnet, medium |
+| R1.4 | Piano-roll edit ops: hit-test, gestures, move, resize, duplicate, paste, transpose, nudge, overlap trimming (last edit wins) | `core/piano-roll/*` (T5.3b) | L ★ | Sonnet, high |
+| R1.5 | Project ops, mixing gains, project file format with versioning, migration hook and friendly errors | `core/project-ops.ts`, `mixing.ts`, `project-file.ts` (T5.1, T5.7) | M | Haiku, medium |
+| R1.6 | Visualisation maths: envelope and filter-response plots, LFO shape plot | `core/viz/` (T2.4) | S | Haiku, medium |
+| R1.7 | Voice allocator (poly, mono, legato, stealing, sustain, glide) with `proptest` fuzzing | `audio/voice/allocator.ts` (T1.4) | M ★ | Sonnet, high |
+| R1.8 | Help content model and validator (front-matter, required headings, "Beyond this synth" keywords, British spelling, "Try this" patches checked against the registry) and `cargo xtask check-content` reading `content/help/` | `src/content/`, `scripts/check-content.ts` (T4.2) | M | Sonnet, medium |
+
+- **Rust ideas:** generics (`History<T>`), iterators and closures, `Vec` vs slices, property testing, borrowing in data-heavy code.
+
+### Phase R2: DSP engine, offline (the critical path)
+
+Runs in `synth-dsp` and renders offline into buffers, so every task is tested on samples without an audio device. R2.1 comes first; R2.2 to R2.6 then run in parallel; R2.7 and R2.8 assemble.
+
+#### R2.1 DSP primitives and offline render harness
+- **Deliverables:** `SmoothedParam` (set, linear and exponential ramps at sample times), block processing trait (`fn process(&mut self, out: &mut [f32], ...)`), `render(seconds, sample_rate, events) -> Vec<f32>`, measurement helpers ported from `audio/testing/measure.ts` (RMS, peak, pitch by zero crossings and FFT, spectral peaks, onset detection), fingerprints and `insta` golden support, `assert_no_alloc` wiring.
+- **Complexity:** M · **Model:** Sonnet 5.5, high effort
+- **Rust ideas:** `&mut [f32]` slices, `#[inline]`, avoiding allocation, test helpers.
+
+#### R2.2 Oscillators ★
+- **Ports:** `voice/osc-slot.ts`, `osc-source.ts`, `worklets/pulse-osc.worklet.js`, `noise.ts` (T1.2, T1.3)
+- **Deliverables:** PolyBLEP saw, square, triangle, sine; PWM pulse; sub-oscillator; seeded noise; crossfaded waveform swaps; detune and master tune.
+- **Acceptance:** pitch within 0.5 cent; aliasing below a stated level at 5 kHz fundamental at 48 kHz; level matches the JS app within 0.5 dB (reference values measured once from the JS audio tests).
+- **Complexity:** L · **Model:** Sonnet 5.5, high effort (★)
+
+#### R2.3 Filter
+- **Ports:** biquad use in `voice/voice.ts` (T1.2)
+- **Deliverables:** RBJ biquad with Web Audio's formulas for each filter type, k-rate coefficient updates with smoothing, cutoff modulation in cents (envelope, LFO, key tracking), resonance conversion as today.
+- **Acceptance:** magnitude response matches the Web Audio formula (and the `core/viz` plot) within 0.1 dB at test frequencies; stable under fast modulation.
+- **Complexity:** M · **Model:** Sonnet 5.5, high effort
+
+#### R2.4 Envelopes and LFO
+- **Ports:** `voice/envelope.ts`, `modulation/` (T1.2, T1.5)
+- **Deliverables:** analytic envelope with early release and retrigger; LFO shapes, rate, tempo divisions, depth, destinations (pitch, cutoff, amplitude, pulse width), retrigger.
+- **Acceptance:** `envelope.test.ts` and LFO rate tests ported and passing; `value_at(t)` equals rendered output.
+- **Complexity:** M · **Model:** Sonnet 5.5, high effort
+
+#### R2.5 Effects ★
+- **Ports:** `effects/` (T1.6)
+- **Deliverables:** distortion (drive, 4× oversampled tanh, tone, mix); stereo and ping-pong delay with tempo divisions and feedback (from the worklet); partitioned convolution reverb with procedural impulses (same PRNG and specs as `impulse.ts`); `ReverbHub` (one convolver per size, allocated on attach, post-fader sends).
+- **Acceptance:** echoes land exactly on the tempo grid; shared and per-track reverb renders differ by less than −60 dB (the existing test); reverb cost per block is bounded (no bursty FFT blocks).
+- **Complexity:** L · **Model:** Sonnet 5.5, high effort (★)
+
+#### R2.6 Master chain and analysis
+- **Ports:** `master-chain.ts`, `analysis.ts` (T1.1, T2.3)
+- **Deliverables:** master gain, limiter, clipper, meter (peak, RMS, latched clip); `Analyser` with `AnalyserNode`-compatible windowing, smoothing and dB range.
+- **Complexity:** M · **Model:** Sonnet 5.5, medium effort
+
+#### R2.7 Voice and engine assembly ★
+- **Depends on:** R1.7, R2.2 to R2.6
+- **Ports:** `voice/voice.ts`, `engine.ts` (T1.2, T1.7)
+- **Deliverables:** `Voice`; `Engine` (one per track) applying `EngineCommand`s at sample offsets, exhaustive `ParamId` routing, `load_patch` diffing without stuck notes, voice states and LFO phase for the UI, stealing fades.
+- **Acceptance:** engine tests from `engine.audio.test.ts` ported (stuck notes, stealing, legato, glide, sustain, patch load during notes); no allocation while processing.
+- **Complexity:** XL · **Model:** Sonnet 5.5, high effort (★)
+
+#### R2.8 Multi-track mixer, sequencer and metronome ★
+- **Depends on:** R1.2, R2.7
+- **Ports:** `track-mixer.ts`, `sequencer.ts`, `metronome.ts` (T5.1, T5.2)
+- **Deliverables:** `Mixer` (8 tracks, ramped volume, mute, solo, reverb sends); sequencer evaluated per block from a `SequencerPlan`; plan replacement without glitches; metronome with accented downbeat; count-in; playhead output.
+- **Acceptance:** offline: 16 bars of 1/16 notes at 120 BPM start on the exact sample; 30 minutes of looping with zero drift; no double or missed notes at the loop point; plan swaps never leave stuck notes.
+- **Complexity:** L · **Model:** Sonnet 5.5, high effort (★)
+
+**Milestone M1 (sound parity, offline):** `cargo run -p xtask -- render-presets` writes a WAV per factory preset and per teaching patch; the human A/Bs them against the JS app. Benchmark (`criterion`): 8 tracks × 8 voices with every effect renders at least 4× real time on an M-series Mac.
+
+### Phase R3: Real-time audio host
+
+#### R3.1 cpal host and command bridge ★
+- **Depends on:** R0.3, R2.7
+- **Deliverables:** `synth-audio::Host` implementing `AudioHost`: open the default output, fixed buffer size where supported, `start`/`stop`, state listeners, sample-rate changes, device lost and reconnect; command queue, return queue, triple buffers, scope ring buffer, atomic audio clock; `RealEngine` and `RealTrackMixer` implementing the traits by sending commands.
+- **Acceptance:** plays a note from a test binary; a stress test sends 10,000 commands per second for a minute with no dropouts and no allocation on the callback (`assert_no_alloc`); unplugging headphones does not crash.
+- **Complexity:** L · **Model:** Sonnet 5.5, high effort (★)
+- **Rust ideas:** threads, `Send`, lock-free queues, atomics and memory ordering, `Box` ownership across threads.
+
+#### R3.2 Live benchmark
+- **Ports:** `bench.html`, `src/bench/`
+- **Deliverables:** `cargo run -p synth-app --release -- --bench` (or a separate binary): 8×8 on a real device, reports callback time per block (p50, p99, max) against the deadline, xruns, audio-clock drift.
+- **Acceptance:** runs on the M3 and documents results in `docs/performance.md` under a new "Desktop" section; the human runs it on an M1.
+- **Complexity:** S · **Model:** Haiku 5.5, medium effort
+
+### Phase R4: UI shell and control kit
+
+Can start as soon as R0.2 and R0.3 merge, against `MockEngine`, in parallel with R1 to R3.
+
+#### R4.1 Theme and component kit
+- **Ports:** `ui/components/`, `ui/theme/` (T0.3, T2.6)
+- **Deliverables:** theme tokens; `Knob`, `Slider`, `Toggle`, `Segmented`, `Select`, `HelpButton`, `NumericReadout` with typed entry (Enter to edit, Esc to cancel), drag, fine drag with a modifier, scroll, arrow keys; `ParamControl` built from a `ParamDef`; every control with an accessible name, role and value.
+- **Acceptance:** `egui_kittest` tests ported from `components.test.tsx` and `NumericReadout.test.tsx`; 0.37's missing-name check passes.
+- **Complexity:** M · **Model:** Sonnet 5.5, medium effort
+- **Rust ideas:** egui `Widget` trait, `Response`, ids and memory, closures.
+
+#### R4.2 App shell and fixed-viewport tabbed layout ★
+- **Ports:** `App.tsx`, `Workspace.tsx`, `Zones.tsx`, `TopBar.tsx`, `OutputStrip.tsx` (T2.1, T2.7)
+- **Deliverables:** top bar, tabs (Sound, Shape, Modulation, Effects, Composition), keyboard zone and output strip always visible, help drawer slot that reflows the panel, minimum window size, no scrolling at the default size; native macOS menu bar (app, File, Edit, View, Help) with standard shortcuts.
+- **Complexity:** L · **Model:** Sonnet 5.5, high effort (★)
+
+#### R4.3 State stores
+- **Ports:** `src/state/` except help, try-this and piano-roll stores (they come with their features)
+- **Deliverables:** `PatchStore` with engine binding (push diffs), `AppStore`, `PresetStore` (factory plus user presets in files), `NotesStore`, `ProjectStore`, `TransportStore`, `TabStore`, `HistoryStore`, `Persistence` (debounced autosave, backup on corrupt file); all unit-tested without egui.
+- **Complexity:** L · **Model:** Sonnet 5.5, medium effort
+
+### Phase R5: The synth
+
+R5.1 to R5.4 can run in parallel once R4.1 to R4.3 merge.
+
+| ID | Task | Ports (JS) | Depends on | Complexity | Model / effort |
+| --- | --- | --- | --- | --- | --- |
+| R5.1 | Synth panel sections (oscillators, mixer, filter, envelopes, LFO, voicing, effects) with signal-flow connectors | `ui/synth/` (T2.1, T2.2) | R4.1, R4.2 | M | Sonnet, medium |
+| R5.2 | Visualisers: oscilloscope (triggered), spectrum (log axis, labelled), level meter with clip latch; repaint only while audio runs | `ui/visualisers/` (T2.3) | R4.2, R2.6 | M | Sonnet, medium |
+| R5.3 | Per-section plots: envelope with live dots, filter response, LFO | `ui/visualisers/Plots.tsx` (T2.4) | R1.6, R4.1 | M | Sonnet, medium |
+| R5.4 | Presets: menu, factory presets, Save as, rename, delete, import and export JSON | `PresetMenu.tsx`, `preset-store.ts` (T2.5) | R4.3 | S | Haiku, medium |
+| R5.5 | Laptop keyboard player: physical-key mapping for two manuals, octave and velocity keys, Shift sustain, Esc panic, key-repeat filtering, focus guards (typing targets, arrow owners, help keys) | `ui/keyboard/keyboard-player.ts` (T3.1) | R4.2 | M ★ | Sonnet, high |
+| R5.6 | On-screen keyboard with mouse drag-glissando | `ScreenKeyboard.tsx` (T3.2) | R5.5 | S | Haiku, medium |
+| R5.7 | Note router and wiring in `synth-app` (keyboard and screen keyboard to the selected track's engine, sequencer excluded) | `app/note-router.ts`, `runtime.ts` | R3.1, R5.5 | S | Sonnet, medium |
+
+**Milestone M2 (playable instrument):** the desktop app plays every factory preset from the laptop keyboard with all controls, visualisers and presets working, and with latency at or below the JS app's in Safari.
+
+### Phase R6: Help and teaching layer
+
+| ID | Task | Ports (JS) | Depends on | Complexity | Model / effort |
+| --- | --- | --- | --- | --- | --- |
+| R6.1 | Markdown renderer for help entries: headings, lists, emphasis, code, links between entries, glossary terms with hover tooltips, `::diagram{}` blocks | `content/markdown.ts`, `ui/help/` (T4.2) | R1.8, R4.1 | M | Sonnet, medium |
+| R6.2 | Help drawer: open from `?` buttons and the `?` key, back and forward, index, Esc closes; the panel stays playable | `ui/help/HelpDrawer.tsx`, `help-store.ts` (T4.1) | R6.1, R4.2 | M | Sonnet, medium |
+| R6.3 | "Try this": Set it up, A/B, Undo, tied to the track | `state/try-this.ts` (T4.3) | R6.2, R4.3 | S | Sonnet, medium |
+| R6.4 | Animated concept diagrams in the egui painter | `ui/help/Diagrams.tsx` (T4.5) | R6.1 | M | Sonnet, medium |
+| R6.5 | Help content review for desktop wording ("browser", "reload", "Start audio", IndexedDB) through the validator, keeping British spelling; shared files stay valid for the JS app while both exist | `content/help/` (T4.7) | R6.2 | S | Sonnet, medium |
+
+Content files are read from `content/help/` and embedded in the binary at build time (`include_dir`) so the bundle is self-contained.
+
+### Phase R7: Composer
+
+| ID | Task | Ports (JS) | Depends on | Complexity | Model / effort |
+| --- | --- | --- | --- | --- | --- |
+| R7.1 | Track list and arrangement overview: rows with colour, name, fader with typed values, mute, solo, move, duplicate, delete; overview lanes | `ui/composer/tracks/` (T5.6) | R4.3, R2.8 | M | Sonnet, medium |
+| R7.2 | Transport controls: play, stop, return to start, loop, metronome, count-in, tempo; Space and Home | `TransportControls.tsx` (T5.2) | R3.1, R4.3 | S | Sonnet, medium |
+| R7.3 | Piano roll rendering: grid, key column with audition, velocity colours, zoom and scroll, ghost notes, loop shading, playhead; 5,000 notes at 60 fps | `ui/composer/piano-roll/draw.ts`, `PianoRoll.tsx` (T5.3a) | R1.3, R4.2 | L | Sonnet, high |
+| R7.4 | Piano roll editing: all T5.3b interactions through `History`, keyboard-only editing with an accessible status line | `state/piano-roll-edit.ts` (T5.3b) | R7.3, R1.4, R1.1 | XL ★ | Sonnet, high |
+| R7.5 | Project menu: new (with confirmation), open, save, save as, rename; native dialogs; document-edited dot in the title bar; `.synthlab.json` file association | `ProjectMenu.tsx`, `project-file-store.ts` (T5.7) | R1.5, R4.3 | S | Haiku, medium |
+
+**Milestone M3 (feature parity with the JS app as of this plan):** every README feature works in the desktop app. The JS app is frozen for features (section 8).
+
+### Phase R8: macOS release
+
+| ID | Task | Depends on | Complexity | Model / effort |
+| --- | --- | --- | --- | --- |
+| R8.1 | App bundle: icon, `Info.plist` (bundle id, version, minimum macOS, document types), `.dmg`; universal binary; `cargo xtask bundle` | M2 | S | Haiku, low |
+| R8.2 | Signing and notarisation (`codesign` with hardened runtime, `notarytool`, stapling) in CI with secrets; the human provides the Developer ID | R8.1 | S | Haiku, medium + human |
+| R8.3 | Accessibility pass with VoiceOver (focus order, names, live status, contrast) | M3 | M | Sonnet, medium |
+| R8.4 | Performance on an M1 Air: 8×8 with all effects, no xruns at a 256-frame buffer; idle CPU near zero; 30-minute memory soak | M3, R3.2 | M | Sonnet, high + human |
+| R8.5 | README and `CLAUDE.md`: desktop build, test and release instructions | M3 | S | Haiku, low |
+
+### Phase R9: Remaining roadmap, built in Rust only
+
+The JS plan's open tasks are built once, in Rust, after M3 (or during R7 if capacity allows): T5.5 recording from the keyboard (records `NoteOn`/`NoteOff` with audio-clock timestamps, much simpler with the sequencer on the audio thread), T5.3c velocity lane, the T4.6 independent accuracy review, and the phase 7 Serum-style theme as a restyle of the R4.1 tokens. Web MIDI (v1.1) becomes CoreMIDI via `midir`, and WAV export (v1.1) reuses the offline renderer from R2.1 with `hound`.
+
+---
+
+## 6. Testing strategy
+
+### 6.1 Test layers
+
+| JS layer today | Rust replacement | Runs |
+| --- | --- | --- |
+| Vitest `unit` (pure logic in `core`, `state`, `content`) | `cargo test` in `synth-core`, `synth-state`, `synth-content`; `proptest` where the JS code fuzzes | Any machine, no audio device |
+| Vitest `audio` (OfflineAudioContext in headless Chromium) | `cargo test` in `synth-dsp` on offline renders: assertions on samples and spectra, never wall-clock time | Any machine |
+| jsdom component tests | `egui_kittest`: query by role and label, simulate clicks and keys | Any machine, headless |
+| Playwright e2e on three browsers | `egui_kittest` app-level tests against the whole `synth-app` with `MockAudioHost` and real state; a small set of manual smoke checks on the real app per release | Any machine; one browser engine instead of three |
+| Golden renders (`tests/golden/*.json`) | `insta` snapshots of render fingerprints in `desktop/tests/golden/`; `cargo xtask golden-update` then review the diff | |
+| `npm run content` | `cargo xtask check-content` | CI |
+| `bench.html` | R3.2 live benchmark plus `criterion` offline benchmarks | Human on target hardware |
+
+### 6.2 Sound parity
+
+New Rust DSP will not be bit-identical to Chromium's, so the JS golden files are not reused. Parity is checked by **measurements** (pitch, spectral peaks, envelope timing, filter magnitude, loudness) with tolerances, using reference numbers taken once from the JS audio tests, and by the human's A/B listening at milestone M1. After M1, the Rust goldens become the regression baseline.
+
+### 6.3 Real-time safety
+
+`assert_no_alloc` wraps the callback in debug builds and in every engine test; a CI test runs the engine under it with every parameter changing. Clippy's `disallowed_methods` bans blocking and printing calls (`Mutex::lock`, `println!`, file I/O) in `synth-dsp`, and reviews check that any `Vec` growth happens only outside the callback.
+
+---
+
+## 7. Dependencies and parallel waves
+
+```
+R0.1 ─► R0.2★ ─► R0.3★ ─┬─► R1.1 … R1.8 (all parallel)
+                        ├─► R2.1 ─► R2.2★ R2.3 R2.4 R2.5★ R2.6 (parallel) ─► R2.7★ (needs R1.7) ─► R2.8★ (needs R1.2)
+                        │                                                     └─► R3.1★ ─► R3.2
+                        └─► R4.1 ─► R4.2★ ─► R4.3
+                                     └─► R5.1 … R5.7 (need R3.1 for real sound; mock engine before)
+                                          └─► R6.1 … R6.5
+                                          └─► R7.1 … R7.5 (R7.4★ needs R1.1, R1.4, R7.3)
+M3 ─► R8.1 … R8.5, R9
+```
+
+| Wave | Tasks in parallel | Notes |
+| --- | --- | --- |
+| 0 | R0.1, then R0.2, then R0.3 | Serial. One agent, or the human (section 9). Everything else waits for the locked contracts |
+| 1 | R1.1 to R1.8, R2.1, R4.1 | Up to ten agents; every task owns its own module |
+| 2 | R2.2 to R2.6, R4.2, R4.3 | DSP lane and UI lane run side by side; UI uses `MockEngine` |
+| 3 | R2.7, R5.1, R5.3, R5.4, R5.5, R6.1 | R2.7 is the critical path; give it the strongest agent and a ★ review |
+| 4 | R2.8, R3.1, R5.2, R5.6, R6.2, R6.4, R7.3 | M1 at the end of R2.8 |
+| 5 | R3.2, R5.7, R6.3, R6.5, R7.1, R7.2, R7.5 | M2 when R5.7 merges |
+| 6 | R7.4 | M3 when it merges |
+| 7 | R8.1 to R8.5, R9 | Release and new features |
+
+Merge conflicts to expect: `synth-app/src/main.rs` (composition root) and the layout module in `synth-ui`. Keep wiring changes small and merge them in priority order.
+
+**Critical path:** R0.1 → R0.2 → R0.3 → R2.1 → R2.2 (or R2.5) → R2.7 → R3.1 → R5.7 → M2. UI and help work run beside it.
+
+**Worktree setup for agents:** each agent works in its own git worktree on `rust/<ID>-<slug>`, runs `cargo xtask check` before reporting, and shares one `CARGO_TARGET_DIR` per machine only if builds are serialised (parallel builds should use separate target directories to avoid lock contention).
+
+---
+
+## 8. The JS app during the port
+
+- The JS app stays in the repository, runnable, as the behavioural reference and for listening comparisons, until M3.
+- **Feature freeze at M1:** after M1, JS changes are bug fixes and content fixes only; new features go into R9.
+- Shared assets (`content/help/`, factory presets) stay at their current paths, read by both apps, until the JS app is retired. R6.5's wording changes must keep the JS content check passing, or the JS app is retired first.
+- Retiring the JS app (removing `src/`, the Node toolchain and its CI, and moving shared assets) is a separate decision for the owner after M3, not part of this plan.
+
+---
+
+## 9. Learning Rust along the way
+
+Suggested tasks for the owner to write by hand (with an agent as reviewer rather than author), in order of difficulty:
+
+1. **R1.6 visualisation maths** and **R1.5 project ops:** plain functions, structs, `Vec`, tests. A gentle start.
+2. **R0.2 parameter registry:** enums, `match`, `serde`, and a first macro.
+3. **R1.1 undo history:** generics and ownership of past states.
+4. **R2.3 filter** and **R2.4 envelopes:** numeric code, slices, `&mut self`; immediate audible results through the offline renderer.
+5. **R4.1 a knob widget:** the egui model, ids and responses.
+6. **R3.1 the audio bridge** (read the agent's version and its review closely): threads, `Send`, atomics, lock-free queues. The hardest Rust in the project.
+
+Recommended reading: *The Rust Programming Language* (chapters 1 to 10 before R0.2, 13 and 16 before R3.1), the egui demo app source, and Ross Bencina's "Real-time audio programming 101: time waits for nothing" for the audio-thread rules.
+
+---
+
+## 10. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Sound differs from the browser version | Web Audio's own biquad formulas, measured parity tests, A/B listening at M1 before UI work depends on it |
+| egui layout falls short of the fixed-viewport design | R4.2 is ★ and early, with `MockEngine`; if it fails, Iced is the fallback for the UI crates only (core, state, DSP and audio crates are GUI-independent) |
+| Audio-thread mistakes (allocation, locks) cause dropouts | `assert_no_alloc` in tests and debug builds, ★ reviews of R2.7, R2.8 and R3.1, the R3.2 benchmark |
+| Accessibility regresses from the DOM version | AccessKit names checked in every `egui_kittest` test; R8.3 VoiceOver pass |
+| Crate APIs move (egui ships breaking releases a few times a year) | Pin versions in the workspace; upgrade egui crates together in one task; never mid-wave |
+| The port takes longer than expected | The phases deliver a usable app at M2 (instrument) before the composer; if needed, the Tauri route (Rust audio engine behind the existing React UI) reuses R0 to R3 unchanged |
+| Shared content diverges between the two apps | Section 8 rules; one validator in each app until the JS app is retired |
+
+---
+
+## 11. Summary table
+
+| ID | Task | Complexity | Model | Effort | ★ |
+| --- | --- | --- | --- | --- | --- |
+| R0.1 | Workspace scaffold and CI | S | Haiku 5.5 | low | |
+| R0.2 | Parameter registry and Patch | M | Sonnet 5.5 | high | ★ |
+| R0.3 | Engine, project and event contracts | M | Sonnet 5.5 | high | ★ |
+| R1.1 | Undo/redo history | M | Sonnet 5.5 | medium | |
+| R1.2 | Sequencer plan and tick maths | L | Sonnet 5.5 | high | ★ |
+| R1.3 | Piano-roll geometry and snap | M | Sonnet 5.5 | medium | |
+| R1.4 | Piano-roll edit ops | L | Sonnet 5.5 | high | ★ |
+| R1.5 | Project ops, mixing, file format | M | Haiku 5.5 | medium | |
+| R1.6 | Visualisation maths | S | Haiku 5.5 | medium | |
+| R1.7 | Voice allocator | M | Sonnet 5.5 | high | ★ |
+| R1.8 | Help content model and validator | M | Sonnet 5.5 | medium | |
+| R2.1 | DSP primitives and render harness | M | Sonnet 5.5 | high | |
+| R2.2 | Oscillators | L | Sonnet 5.5 | high | ★ |
+| R2.3 | Filter | M | Sonnet 5.5 | high | |
+| R2.4 | Envelopes and LFO | M | Sonnet 5.5 | high | |
+| R2.5 | Effects | L | Sonnet 5.5 | high | ★ |
+| R2.6 | Master chain and analysis | M | Sonnet 5.5 | medium | |
+| R2.7 | Voice and engine assembly | XL | Sonnet 5.5 | high | ★ |
+| R2.8 | Mixer, sequencer, metronome | L | Sonnet 5.5 | high | ★ |
+| R3.1 | cpal host and command bridge | L | Sonnet 5.5 | high | ★ |
+| R3.2 | Live benchmark | S | Haiku 5.5 | medium | |
+| R4.1 | Theme and component kit | M | Sonnet 5.5 | medium | |
+| R4.2 | App shell and tabbed layout | L | Sonnet 5.5 | high | ★ |
+| R4.3 | State stores | L | Sonnet 5.5 | medium | |
+| R5.1 | Synth panel sections | M | Sonnet 5.5 | medium | |
+| R5.2 | Visualisers | M | Sonnet 5.5 | medium | |
+| R5.3 | Per-section plots | M | Sonnet 5.5 | medium | |
+| R5.4 | Presets | S | Haiku 5.5 | medium | |
+| R5.5 | Laptop keyboard player | M | Sonnet 5.5 | high | ★ |
+| R5.6 | On-screen keyboard | S | Haiku 5.5 | medium | |
+| R5.7 | Note router and wiring | S | Sonnet 5.5 | medium | |
+| R6.1 | Markdown renderer | M | Sonnet 5.5 | medium | |
+| R6.2 | Help drawer | M | Sonnet 5.5 | medium | |
+| R6.3 | Try this | S | Sonnet 5.5 | medium | |
+| R6.4 | Animated diagrams | M | Sonnet 5.5 | medium | |
+| R6.5 | Help content for desktop wording | S | Sonnet 5.5 | medium | |
+| R7.1 | Track list and overview | M | Sonnet 5.5 | medium | |
+| R7.2 | Transport controls | S | Sonnet 5.5 | medium | |
+| R7.3 | Piano roll rendering | L | Sonnet 5.5 | high | |
+| R7.4 | Piano roll editing | XL | Sonnet 5.5 | high | ★ |
+| R7.5 | Project menu and files | S | Haiku 5.5 | medium | |
+| R8.1 | App bundle | S | Haiku 5.5 | low | |
+| R8.2 | Signing and notarisation | S | Haiku 5.5 | medium | |
+| R8.3 | Accessibility pass | M | Sonnet 5.5 | medium | |
+| R8.4 | M1 performance | M | Sonnet 5.5 | high | |
+| R8.5 | Docs | S | Haiku 5.5 | low | |
+
+---
+
+## 12. Sources consulted (December 2026)
+
+- egui 0.37 release notes (AccessKit always on, `egui_kittest` accessibility checks): https://github.com/emilk/egui/releases/tag/0.37.0
+- Iced 0.14 release (headless and end-to-end testing; 1.0 not yet released): https://github.com/iced-rs/iced/releases/tag/0.14.0
+- Rust GUI comparisons, 2026: https://ruststudio.org/rust-gui-framework-comparison and https://www.pistack.xyz/posts/2026-08-25-rust-gui-frameworks-egui-iced-slint-comparison/
+- cpal 0.18: https://docs.rs/crate/cpal/latest
+- fundsp 0.23: https://lib.rs/crates/fundsp
+- Web Audio API, biquad filter formulas: https://www.w3.org/TR/webaudio/#filters-characteristics
+
+Versions are as of December 2026; R0.1 pins exact versions and should re-check them.
