@@ -4,6 +4,9 @@
 //! Nothing here allocates, locks, logs or does I/O while rendering.
 
 pub mod allocator;
+pub mod analysis;
+pub mod fingerprint;
+pub mod master;
 pub mod measure;
 pub mod param;
 pub mod process;
