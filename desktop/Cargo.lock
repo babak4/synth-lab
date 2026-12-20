@@ -2893,6 +2893,10 @@ dependencies = [
 [[package]]
 name = "synth-dsp"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "synth-core",
+]
 
 [[package]]
 name = "synth-state"
