@@ -27,6 +27,8 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'audio',
+          // Lets the speed tests use looser limits on shared CI runners.
+          env: { CI: process.env.CI ?? '' },
           include: ['src/**/*.audio.test.ts'],
           testTimeout: 30_000,
           browser: {
