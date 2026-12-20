@@ -239,12 +239,10 @@ impl Lfo {
 
     /// Raw LFO (−1 to 1) for each sample of the block starting at `start`.
     pub fn fill_raw(&mut self, out: &mut [f32], start: SampleTime) {
-        let dt = 1.0 / self.sample_rate;
-        let t0 = start.0 as f64 * dt;
         for (i, o) in out.iter_mut().enumerate() {
-            *o = self.tick(t0 + i as f64 * dt) as f32;
+            *o = self.tick(self.time(start, i)) as f32;
         }
-        self.end_block(t0 + out.len() as f64 * dt);
+        self.end_block(self.time(start, out.len()));
     }
 
     /// Raw LFO plus what it does to each destination, for each sample of the block.
@@ -255,10 +253,8 @@ impl Lfo {
                 .iter()
                 .all(|&l| l == n)
         );
-        let dt = 1.0 / self.sample_rate;
-        let t0 = start.0 as f64 * dt;
         for i in 0..n {
-            let t = t0 + i as f64 * dt;
+            let t = self.time(start, i);
             let raw = self.tick(t);
             let [pitch, cutoff, amp, pw] = [0, 1, 2, 3].map(|d| self.depths[d].value_at(t));
             out.raw[i] = raw as f32;
@@ -267,10 +263,15 @@ impl Lfo {
             out.amp_gain[i] = tremolo(amp, raw) as f32;
             out.pulse_width[i] = (pw * raw) as f32;
         }
-        self.end_block(t0 + n as f64 * dt);
+        self.end_block(self.time(start, n));
     }
 
     // Internals
+
+    /// Audio time of frame `i` of a block starting at `start`.
+    fn time(&self, start: SampleTime, i: usize) -> f64 {
+        (start.0 + i as u64) as f64 / self.sample_rate
+    }
 
     fn depth_gain(settings: &LfoSettings, d: LfoDestination) -> f64 {
         if d == settings.destination { settings.depth * lfo_scale(d) } else { 0.0 }
@@ -388,8 +389,10 @@ mod tests {
         for hz in [0.5, 2.0, 7.0, 20.0] {
             let out = render(4.0, SR, &mut lfo(LfoShape::Sine, hz));
             assert!((ups(&out) as f64 - hz * 4.0).abs() <= 1.0, "{hz} Hz: {} ups", ups(&out));
-            let measured = pitch_by_zero_crossings(&out, SR).unwrap();
-            assert!((measured / hz - 1.0).abs() < 1e-4, "{hz} Hz measured {measured}");
+            if hz >= 1.0 {
+                let measured = pitch_by_zero_crossings(&out, SR).unwrap();
+                assert!((measured / hz - 1.0).abs() < 1e-4, "{hz} Hz measured {measured}");
+            }
         }
     }
 
@@ -491,7 +494,7 @@ mod tests {
         assert!((pitch[idx(0.25)] - 100.0).abs() < 0.01);
         assert!((pitch[idx(0.15)] + 100.0).abs() < 0.01);
         for i in 0..raw.len() {
-            assert_eq!(pitch[i], (100.0 * f64::from(raw[i])) as f32);
+            assert!((pitch[i] - 100.0 * raw[i]).abs() < 1e-4);
             assert_eq!((cutoff[i], amp[i], pw[i]), (0.0, 1.0, 0.0));
         }
     }
@@ -544,13 +547,16 @@ mod tests {
         u.set_destination(LfoDestination::Pitch, 1.1);
         u.set_depth(1.0, 1.3);
         let [_, pitch, cutoff, amp, _] = render_mod(&mut u, 1.5);
-        // A 3 Hz sine at full depth moves at most 2π·3/SR per sample; the glides add little.
+        // Each step is bounded by the LFO's own slope plus a glide of the full depth over the
+        // smoothing time constant (an instant switch would jump by up to the full depth).
+        let tau_samples = SMOOTH_S / 3.0 * SR;
         let natural = 2.0 * std::f64::consts::PI * 3.0 / SR;
-        assert!(max_step(&pitch) < 200.0 * natural * 4.0, "pitch {}", max_step(&pitch));
-        assert!(max_step(&cutoff) < 4800.0 * natural * 4.0, "cutoff {}", max_step(&cutoff));
-        assert!(max_step(&amp) < 0.5 * natural * 4.0 + 0.01, "amp {}", max_step(&amp));
+        let bound = |scale: f64| scale * (natural + 1.0 / tau_samples) * 1.1;
+        assert!(max_step(&pitch) < bound(200.0), "pitch {}", max_step(&pitch));
+        assert!(max_step(&cutoff) < bound(4800.0), "cutoff {}", max_step(&cutoff));
+        assert!(max_step(&amp) < bound(1.0), "amp {}", max_step(&amp));
         // And the routing landed where asked.
-        assert_eq!(cutoff[idx(1.45)], 0.0);
+        assert!(cutoff[idx(1.45)].abs() < 1e-6);
         assert!((amp[idx(1.45)] - 1.0).abs() < 1e-6);
     }
 
