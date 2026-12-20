@@ -1,0 +1,1170 @@
+{
+  "params": [
+    {
+      "id": "osc-a-waveform",
+      "section": "oscillators",
+      "label": "Waveform A",
+      "helpId": "osc-a-waveform",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "shortLabel": "Waveform",
+      "options": [
+        {
+          "value": "sine",
+          "label": "Sine"
+        },
+        {
+          "value": "triangle",
+          "label": "Triangle"
+        },
+        {
+          "value": "sawtooth",
+          "label": "Sawtooth"
+        },
+        {
+          "value": "square",
+          "label": "Square"
+        },
+        {
+          "value": "pulse",
+          "label": "Pulse"
+        }
+      ],
+      "default": "sawtooth",
+      "type": "enum"
+    },
+    {
+      "id": "osc-a-octave",
+      "section": "oscillators",
+      "label": "Octave A",
+      "helpId": "osc-a-octave",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "octaves",
+      "step": 1,
+      "min": -2,
+      "max": 2,
+      "default": 0,
+      "shortLabel": "Octave",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-a-semitone",
+      "section": "oscillators",
+      "label": "Semitone A",
+      "helpId": "osc-a-semitone",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "semitones",
+      "step": 1,
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "shortLabel": "Semitone",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-a-fine",
+      "section": "oscillators",
+      "label": "Fine tune A",
+      "helpId": "osc-a-fine",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "cents",
+      "step": 0,
+      "min": -50,
+      "max": 50,
+      "default": 0,
+      "shortLabel": "Fine",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-a-pulse-width",
+      "section": "oscillators",
+      "label": "Pulse width A",
+      "helpId": "osc-a-pulse-width",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0.05,
+      "max": 0.95,
+      "default": 0.5,
+      "shortLabel": "Pulse",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-b-waveform",
+      "section": "oscillators",
+      "label": "Waveform B",
+      "helpId": "osc-b-waveform",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "shortLabel": "Waveform",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "sine",
+          "label": "Sine"
+        },
+        {
+          "value": "triangle",
+          "label": "Triangle"
+        },
+        {
+          "value": "sawtooth",
+          "label": "Sawtooth"
+        },
+        {
+          "value": "square",
+          "label": "Square"
+        },
+        {
+          "value": "pulse",
+          "label": "Pulse"
+        }
+      ],
+      "default": "off",
+      "type": "enum"
+    },
+    {
+      "id": "osc-b-octave",
+      "section": "oscillators",
+      "label": "Octave B",
+      "helpId": "osc-b-octave",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "octaves",
+      "step": 1,
+      "min": -2,
+      "max": 2,
+      "default": 0,
+      "shortLabel": "Octave",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-b-semitone",
+      "section": "oscillators",
+      "label": "Semitone B",
+      "helpId": "osc-b-semitone",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "semitones",
+      "step": 1,
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "shortLabel": "Semitone",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-b-fine",
+      "section": "oscillators",
+      "label": "Fine tune B",
+      "helpId": "osc-b-fine",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "cents",
+      "step": 0,
+      "min": -50,
+      "max": 50,
+      "default": 0,
+      "shortLabel": "Fine",
+      "type": "continuous"
+    },
+    {
+      "id": "osc-b-pulse-width",
+      "section": "oscillators",
+      "label": "Pulse width B",
+      "helpId": "osc-b-pulse-width",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0.05,
+      "max": 0.95,
+      "default": 0.5,
+      "shortLabel": "Pulse",
+      "type": "continuous"
+    },
+    {
+      "id": "sub-waveform",
+      "section": "oscillators",
+      "label": "Sub oscillator",
+      "helpId": "sub-waveform",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "shortLabel": "Waveform",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off"
+        },
+        {
+          "value": "sine",
+          "label": "Sine"
+        },
+        {
+          "value": "square",
+          "label": "Square"
+        }
+      ],
+      "default": "off",
+      "type": "enum"
+    },
+    {
+      "id": "sub-octave",
+      "section": "oscillators",
+      "label": "Sub octave",
+      "helpId": "sub-octave",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "octaves",
+      "step": 1,
+      "min": -2,
+      "max": -1,
+      "default": -1,
+      "shortLabel": "Octave",
+      "type": "continuous"
+    },
+    {
+      "id": "mix-osc-a",
+      "section": "mixer",
+      "label": "Oscillator A level",
+      "helpId": "mix-osc-a",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.8,
+      "shortLabel": "Osc A",
+      "type": "continuous"
+    },
+    {
+      "id": "mix-osc-b",
+      "section": "mixer",
+      "label": "Oscillator B level",
+      "helpId": "mix-osc-b",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "shortLabel": "Osc B",
+      "type": "continuous"
+    },
+    {
+      "id": "mix-sub",
+      "section": "mixer",
+      "label": "Sub level",
+      "helpId": "mix-sub",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "shortLabel": "Sub",
+      "type": "continuous"
+    },
+    {
+      "id": "mix-noise",
+      "section": "mixer",
+      "label": "Noise level",
+      "helpId": "mix-noise",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "shortLabel": "Noise",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-type",
+      "section": "filter",
+      "label": "Type",
+      "helpId": "filter-type",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "options": [
+        {
+          "value": "lowpass",
+          "label": "Low-pass"
+        },
+        {
+          "value": "highpass",
+          "label": "High-pass"
+        },
+        {
+          "value": "bandpass",
+          "label": "Band-pass"
+        },
+        {
+          "value": "notch",
+          "label": "Notch"
+        }
+      ],
+      "default": "lowpass",
+      "type": "enum"
+    },
+    {
+      "id": "filter-cutoff",
+      "section": "filter",
+      "label": "Cutoff",
+      "helpId": "filter-cutoff",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "log",
+      "unit": "Hz",
+      "step": 0,
+      "min": 20,
+      "max": 20000,
+      "default": 8000,
+      "type": "continuous"
+    },
+    {
+      "id": "filter-resonance",
+      "section": "filter",
+      "label": "Resonance",
+      "helpId": "filter-resonance",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "Q",
+      "step": 0,
+      "min": 0.1,
+      "max": 20,
+      "default": 1,
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-amount",
+      "section": "filter",
+      "label": "Envelope amount",
+      "helpId": "filter-env-amount",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": -1,
+      "max": 1,
+      "default": 0,
+      "shortLabel": "Env amt",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-key-tracking",
+      "section": "filter",
+      "label": "Key tracking",
+      "helpId": "filter-key-tracking",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0.5,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "type": "continuous"
+    },
+    {
+      "id": "amp-env-attack",
+      "section": "ampEnv",
+      "label": "Amp attack",
+      "helpId": "amp-env-attack",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.005,
+      "shortLabel": "Attack",
+      "type": "continuous"
+    },
+    {
+      "id": "amp-env-decay",
+      "section": "ampEnv",
+      "label": "Amp decay",
+      "helpId": "amp-env-decay",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.2,
+      "shortLabel": "Decay",
+      "type": "continuous"
+    },
+    {
+      "id": "amp-env-sustain",
+      "section": "ampEnv",
+      "label": "Amp sustain",
+      "helpId": "amp-env-sustain",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.8,
+      "shortLabel": "Sustain",
+      "type": "continuous"
+    },
+    {
+      "id": "amp-env-release",
+      "section": "ampEnv",
+      "label": "Amp release",
+      "helpId": "amp-env-release",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.3,
+      "shortLabel": "Release",
+      "type": "continuous"
+    },
+    {
+      "id": "amp-env-velocity",
+      "section": "ampEnv",
+      "label": "Amp velocity sensitivity",
+      "helpId": "amp-env-velocity",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "shortLabel": "Velocity",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-attack",
+      "section": "filterEnv",
+      "label": "Filter attack",
+      "helpId": "filter-env-attack",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.005,
+      "shortLabel": "Attack",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-decay",
+      "section": "filterEnv",
+      "label": "Filter decay",
+      "helpId": "filter-env-decay",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 5,
+      "default": 0.3,
+      "shortLabel": "Decay",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-sustain",
+      "section": "filterEnv",
+      "label": "Filter sustain",
+      "helpId": "filter-env-sustain",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "shortLabel": "Sustain",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-release",
+      "section": "filterEnv",
+      "label": "Filter release",
+      "helpId": "filter-env-release",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.001,
+      "max": 10,
+      "default": 0.3,
+      "shortLabel": "Release",
+      "type": "continuous"
+    },
+    {
+      "id": "filter-env-velocity",
+      "section": "filterEnv",
+      "label": "Filter velocity sensitivity",
+      "helpId": "filter-env-velocity",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "shortLabel": "Velocity",
+      "type": "continuous"
+    },
+    {
+      "id": "lfo-shape",
+      "section": "lfo",
+      "label": "Shape",
+      "helpId": "lfo-shape",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "options": [
+        {
+          "value": "sine",
+          "label": "Sine"
+        },
+        {
+          "value": "triangle",
+          "label": "Triangle"
+        },
+        {
+          "value": "sawtooth",
+          "label": "Sawtooth"
+        },
+        {
+          "value": "square",
+          "label": "Square"
+        },
+        {
+          "value": "sample-hold",
+          "label": "Sample & hold"
+        }
+      ],
+      "default": "sine",
+      "type": "enum"
+    },
+    {
+      "id": "lfo-sync",
+      "section": "lfo",
+      "label": "LFO tempo sync",
+      "helpId": "lfo-sync",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "lfo-rate",
+      "section": "lfo",
+      "label": "Rate",
+      "helpId": "lfo-rate",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "log",
+      "unit": "Hz",
+      "step": 0,
+      "min": 0.05,
+      "max": 20,
+      "default": 4,
+      "type": "continuous"
+    },
+    {
+      "id": "lfo-division",
+      "section": "lfo",
+      "label": "LFO division",
+      "helpId": "lfo-division",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "shortLabel": "Division",
+      "options": [
+        {
+          "value": "1/1",
+          "label": "1/1"
+        },
+        {
+          "value": "1/2",
+          "label": "1/2"
+        },
+        {
+          "value": "1/4",
+          "label": "1/4"
+        },
+        {
+          "value": "1/8",
+          "label": "1/8"
+        },
+        {
+          "value": "1/16",
+          "label": "1/16"
+        },
+        {
+          "value": "1/32",
+          "label": "1/32"
+        }
+      ],
+      "default": "1/4",
+      "type": "enum"
+    },
+    {
+      "id": "lfo-depth",
+      "section": "lfo",
+      "label": "Depth",
+      "helpId": "lfo-depth",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "type": "continuous"
+    },
+    {
+      "id": "lfo-destination",
+      "section": "lfo",
+      "label": "Destination",
+      "helpId": "lfo-destination",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "options": [
+        {
+          "value": "pitch",
+          "label": "Pitch"
+        },
+        {
+          "value": "cutoff",
+          "label": "Cutoff"
+        },
+        {
+          "value": "amp",
+          "label": "Amp"
+        },
+        {
+          "value": "pulse-width",
+          "label": "Pulse width"
+        }
+      ],
+      "default": "cutoff",
+      "type": "enum"
+    },
+    {
+      "id": "lfo-retrigger",
+      "section": "lfo",
+      "label": "Retrigger",
+      "helpId": "lfo-retrigger",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "voice-mode",
+      "section": "voicing",
+      "label": "Mode",
+      "helpId": "voice-mode",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "options": [
+        {
+          "value": "poly",
+          "label": "Poly"
+        },
+        {
+          "value": "mono",
+          "label": "Mono"
+        },
+        {
+          "value": "legato",
+          "label": "Legato"
+        }
+      ],
+      "default": "poly",
+      "type": "enum"
+    },
+    {
+      "id": "voice-count",
+      "section": "voicing",
+      "label": "Voices",
+      "helpId": "voice-count",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "linear",
+      "unit": "voices",
+      "step": 1,
+      "min": 1,
+      "max": 8,
+      "default": 8,
+      "type": "continuous"
+    },
+    {
+      "id": "voice-glide",
+      "section": "voicing",
+      "label": "Glide",
+      "helpId": "voice-glide",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 0,
+      "scale": "exp",
+      "unit": "s",
+      "step": 0,
+      "min": 0,
+      "max": 2,
+      "default": 0,
+      "type": "continuous"
+    },
+    {
+      "id": "master-tune",
+      "section": "voicing",
+      "label": "Master tune (A4)",
+      "helpId": "master-tune",
+      "scope": "patch",
+      "stage": "voice",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "Hz",
+      "step": 1,
+      "min": 430,
+      "max": 450,
+      "default": 440,
+      "shortLabel": "Tune A4",
+      "type": "continuous"
+    },
+    {
+      "id": "dist-on",
+      "section": "distortion",
+      "label": "Distortion on",
+      "helpId": "dist-on",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "dist-drive",
+      "section": "distortion",
+      "label": "Drive",
+      "helpId": "dist-drive",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "dB",
+      "step": 0,
+      "min": 0,
+      "max": 36,
+      "default": 12,
+      "type": "continuous"
+    },
+    {
+      "id": "dist-tone",
+      "section": "distortion",
+      "label": "Tone",
+      "helpId": "dist-tone",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "log",
+      "unit": "Hz",
+      "step": 0,
+      "min": 200,
+      "max": 20000,
+      "default": 8000,
+      "type": "continuous"
+    },
+    {
+      "id": "dist-mix",
+      "section": "distortion",
+      "label": "Distortion mix",
+      "helpId": "dist-mix",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "shortLabel": "Mix",
+      "type": "continuous"
+    },
+    {
+      "id": "delay-on",
+      "section": "delay",
+      "label": "Delay on",
+      "helpId": "delay-on",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "delay-sync",
+      "section": "delay",
+      "label": "Delay tempo sync",
+      "helpId": "delay-sync",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "delay-time",
+      "section": "delay",
+      "label": "Time",
+      "helpId": "delay-time",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "log",
+      "unit": "s",
+      "step": 0,
+      "min": 0.01,
+      "max": 2,
+      "default": 0.3,
+      "type": "continuous"
+    },
+    {
+      "id": "delay-division",
+      "section": "delay",
+      "label": "Delay division",
+      "helpId": "delay-division",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "shortLabel": "Division",
+      "options": [
+        {
+          "value": "1/1",
+          "label": "1/1"
+        },
+        {
+          "value": "1/2",
+          "label": "1/2"
+        },
+        {
+          "value": "1/4",
+          "label": "1/4"
+        },
+        {
+          "value": "1/8",
+          "label": "1/8"
+        },
+        {
+          "value": "1/16",
+          "label": "1/16"
+        },
+        {
+          "value": "1/32",
+          "label": "1/32"
+        }
+      ],
+      "default": "1/8",
+      "type": "enum"
+    },
+    {
+      "id": "delay-feedback",
+      "section": "delay",
+      "label": "Feedback",
+      "helpId": "delay-feedback",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 0.9,
+      "default": 0.4,
+      "type": "continuous"
+    },
+    {
+      "id": "delay-pingpong",
+      "section": "delay",
+      "label": "Ping-pong",
+      "helpId": "delay-pingpong",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "delay-mix",
+      "section": "delay",
+      "label": "Delay mix",
+      "helpId": "delay-mix",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "shortLabel": "Mix",
+      "type": "continuous"
+    },
+    {
+      "id": "reverb-on",
+      "section": "reverb",
+      "label": "Reverb on",
+      "helpId": "reverb-on",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 0,
+      "default": false,
+      "type": "bool"
+    },
+    {
+      "id": "reverb-size",
+      "section": "reverb",
+      "label": "Size",
+      "helpId": "reverb-size",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 50,
+      "options": [
+        {
+          "value": "short",
+          "label": "Short"
+        },
+        {
+          "value": "room",
+          "label": "Room"
+        },
+        {
+          "value": "hall",
+          "label": "Hall"
+        }
+      ],
+      "default": "room",
+      "type": "enum"
+    },
+    {
+      "id": "reverb-mix",
+      "section": "reverb",
+      "label": "Reverb mix",
+      "helpId": "reverb-mix",
+      "scope": "patch",
+      "stage": "fx",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "%",
+      "step": 0,
+      "min": 0,
+      "max": 1,
+      "default": 0.25,
+      "shortLabel": "Mix",
+      "type": "continuous"
+    },
+    {
+      "id": "master-volume",
+      "section": "master",
+      "label": "Master volume",
+      "helpId": "master-volume",
+      "scope": "global",
+      "stage": "master",
+      "smoothingMs": 10,
+      "scale": "linear",
+      "unit": "dB",
+      "step": 0,
+      "min": -60,
+      "max": 0,
+      "default": -12,
+      "type": "continuous"
+    },
+    {
+      "id": "kbd-octave",
+      "section": "keyboard",
+      "label": "Octave",
+      "helpId": "kbd-octave",
+      "scope": "global",
+      "stage": "ui",
+      "smoothingMs": 0,
+      "scale": "linear",
+      "unit": "octaves",
+      "step": 1,
+      "min": -3,
+      "max": 2,
+      "default": 0,
+      "type": "continuous"
+    },
+    {
+      "id": "kbd-velocity",
+      "section": "keyboard",
+      "label": "Velocity",
+      "helpId": "kbd-velocity",
+      "scope": "global",
+      "stage": "ui",
+      "smoothingMs": 0,
+      "scale": "linear",
+      "unit": "velocity",
+      "step": 1,
+      "min": 1,
+      "max": 127,
+      "default": 96,
+      "type": "continuous"
+    }
+  ],
+  "sections": [
+    {
+      "id": "oscillators",
+      "title": "Oscillators",
+      "helpId": "oscillators",
+      "order": 1
+    },
+    {
+      "id": "mixer",
+      "title": "Mixer",
+      "helpId": "mixer",
+      "order": 2
+    },
+    {
+      "id": "filter",
+      "title": "Filter",
+      "helpId": "filter",
+      "order": 3
+    },
+    {
+      "id": "ampEnv",
+      "title": "Amp envelope",
+      "helpId": "envelopes",
+      "order": 4
+    },
+    {
+      "id": "filterEnv",
+      "title": "Filter envelope",
+      "helpId": "envelopes",
+      "order": 5
+    },
+    {
+      "id": "lfo",
+      "title": "LFO",
+      "helpId": "lfo",
+      "order": 6
+    },
+    {
+      "id": "voicing",
+      "title": "Voicing",
+      "helpId": "voicing",
+      "order": 7
+    },
+    {
+      "id": "distortion",
+      "title": "Distortion",
+      "helpId": "effects",
+      "order": 8
+    },
+    {
+      "id": "delay",
+      "title": "Delay",
+      "helpId": "effects",
+      "order": 9
+    },
+    {
+      "id": "reverb",
+      "title": "Reverb",
+      "helpId": "effects",
+      "order": 10
+    },
+    {
+      "id": "master",
+      "title": "Master",
+      "helpId": "master",
+      "order": 11
+    },
+    {
+      "id": "keyboard",
+      "title": "Keyboard",
+      "helpId": "keyboard",
+      "order": 12
+    }
+  ]
+}

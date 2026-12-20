@@ -4,7 +4,7 @@
 .DEFAULT_GOAL := run
 PORT ?= 5173
 
-.PHONY: run install check test e2e clean
+.PHONY: run install check test e2e clean desktop desktop-check
 
 run: node_modules/.package-installed
 	npm run dev -- --port $(PORT) --open
@@ -24,6 +24,13 @@ test: node_modules/.package-installed
 e2e: node_modules/.package-installed
 	npx playwright install chromium firefox webkit
 	npm run e2e
+
+# The Rust desktop port (docs/rust-desktop-port-plan.md). Needs rustup; the toolchain is pinned in desktop/.
+desktop:
+	cd desktop && cargo run -p synth-app
+
+desktop-check:
+	cd desktop && cargo xtask check
 
 clean:
 	rm -rf node_modules dist test-results playwright-report

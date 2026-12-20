@@ -7,7 +7,7 @@ const AUDIO_GLOBS = ['src/audio/**', 'src/sequencer/**'];
 const UI_GLOBS = ['src/ui/**'];
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'playwright-report', 'test-results'] },
+  { ignores: ['dist', 'node_modules', 'playwright-report', 'test-results', 'desktop/target'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
