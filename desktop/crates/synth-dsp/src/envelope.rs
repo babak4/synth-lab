@@ -281,8 +281,11 @@ impl Envelope {
 
 impl Process for Envelope {
     fn process(&mut self, out: &mut [f32], start: SampleTime) {
-        let dt = 1.0 / self.sample_rate;
-        self.fill(out, start.0 as f64 * dt, dt);
+        // Sample times as `frame / rate`, so a sample lands exactly on segment times like `i / SR`.
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = self.value_at((start.0 + i as u64) as f64 / self.sample_rate) as f32;
+        }
+        self.prune((start.0 + out.len() as u64) as f64 / self.sample_rate);
     }
 }
 
