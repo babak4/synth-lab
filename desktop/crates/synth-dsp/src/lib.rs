@@ -5,6 +5,7 @@
 
 pub mod allocator;
 pub mod analysis;
+pub mod filter;
 pub mod fingerprint;
 pub mod master;
 pub mod measure;
