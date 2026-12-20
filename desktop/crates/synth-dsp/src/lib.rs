@@ -21,4 +21,5 @@ pub mod process;
 pub mod rate;
 pub mod render;
 pub mod sequencer;
+mod stand_in; // TEMP until R2.x merged
 pub mod voice;
