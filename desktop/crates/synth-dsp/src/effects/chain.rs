@@ -46,7 +46,9 @@ enum Group {
 
 fn group(id: ParamId) -> Option<Group> {
     match id {
-        ParamId::DistOn | ParamId::DistDrive | ParamId::DistTone | ParamId::DistMix => Some(Group::Distortion),
+        ParamId::DistOn | ParamId::DistDrive | ParamId::DistTone | ParamId::DistMix => {
+            Some(Group::Distortion)
+        }
         ParamId::DelayOn
         | ParamId::DelaySync
         | ParamId::DelayTime
@@ -122,7 +124,13 @@ impl EffectsChain {
 
     /// Set an effects parameter. Returns false (and changes nothing) for a non-effects id or a
     /// value the registry rejects.
-    pub fn set_param(&mut self, id: ParamId, value: ParamValue, hub: &mut ReverbHub, immediate: bool) -> bool {
+    pub fn set_param(
+        &mut self,
+        id: ParamId,
+        value: ParamValue,
+        hub: &mut ReverbHub,
+        immediate: bool,
+    ) -> bool {
         let Some(g) = group(id) else { return false };
         if self.state.set(id, value).is_err() {
             return false;
@@ -140,7 +148,12 @@ impl EffectsChain {
         let s = self.state;
         match g {
             Group::Distortion => self.distortion.set(
-                DistortionSettings { on: s.dist_on, drive_db: s.dist_drive, tone_hz: s.dist_tone, mix: s.dist_mix },
+                DistortionSettings {
+                    on: s.dist_on,
+                    drive_db: s.dist_drive,
+                    tone_hz: s.dist_tone,
+                    mix: s.dist_mix,
+                },
                 immediate,
             ),
             Group::Delay => {

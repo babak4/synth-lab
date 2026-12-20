@@ -19,9 +19,30 @@ pub struct ImpulseSpec {
 
 /// Specs in `ReverbSize::ALL` order (short, room, hall).
 pub const IMPULSE_SPECS: [ImpulseSpec; 3] = [
-    ImpulseSpec { rt60: 0.45, pre_delay: 0.002, bright_hz: 9000.0, dark_hz: 2500.0, early_count: 4, early_spread: 0.02 },
-    ImpulseSpec { rt60: 1.3, pre_delay: 0.008, bright_hz: 8000.0, dark_hz: 1800.0, early_count: 8, early_spread: 0.04 },
-    ImpulseSpec { rt60: 3.0, pre_delay: 0.02, bright_hz: 7000.0, dark_hz: 1200.0, early_count: 14, early_spread: 0.09 },
+    ImpulseSpec {
+        rt60: 0.45,
+        pre_delay: 0.002,
+        bright_hz: 9000.0,
+        dark_hz: 2500.0,
+        early_count: 4,
+        early_spread: 0.02,
+    },
+    ImpulseSpec {
+        rt60: 1.3,
+        pre_delay: 0.008,
+        bright_hz: 8000.0,
+        dark_hz: 1800.0,
+        early_count: 8,
+        early_spread: 0.04,
+    },
+    ImpulseSpec {
+        rt60: 3.0,
+        pre_delay: 0.02,
+        bright_hz: 7000.0,
+        dark_hz: 1200.0,
+        early_count: 14,
+        early_spread: 0.09,
+    },
 ];
 
 /// Tail length as a multiple of RT60: ends the impulse at about −66 dB.
@@ -88,7 +109,9 @@ pub fn generate_impulse(size: ReverbSize, sample_rate: f64) -> [Vec<f32>; 2] {
             if at < n {
                 // The sign is drawn only for a reflection inside the impulse, as in the JS.
                 let sign = if rand.next() < 0.5 { -1.0 } else { 1.0 };
-                out[at] = (f64::from(out[at]) + sign * (0.9 - 0.6 * (f64::from(k) / f64::from(spec.early_count)))) as f32;
+                out[at] = (f64::from(out[at])
+                    + sign * (0.9 - 0.6 * (f64::from(k) / f64::from(spec.early_count))))
+                    as f32;
             }
         }
         out

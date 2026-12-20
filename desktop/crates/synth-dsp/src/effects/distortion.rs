@@ -60,7 +60,11 @@ fn design_fir() -> [f64; TAPS] {
     let mut h = [0.0; TAPS];
     for (n, v) in h.iter_mut().enumerate() {
         let t = n as f64 - mid;
-        let sinc = if t == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t) };
+        let sinc = if t == 0.0 {
+            2.0 * fc
+        } else {
+            (2.0 * std::f64::consts::PI * fc * t).sin() / (std::f64::consts::PI * t)
+        };
         let r = t / mid;
         *v = sinc * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(beta);
     }
@@ -97,7 +101,9 @@ impl Biquad {
 
     #[inline]
     fn tick(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+            - self.a[0] * self.y[0]
+            - self.a[1] * self.y[1];
         self.x = [x, self.x[0]];
         self.y = [y, self.y[0]];
         y

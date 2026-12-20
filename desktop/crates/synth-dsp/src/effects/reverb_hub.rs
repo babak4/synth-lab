@@ -110,7 +110,9 @@ impl ReverbHub {
     pub fn accumulate(&mut self, port: &ReverbPort, left: &[f32], right: &[f32], gain: &[f32]) {
         let s = &mut self.slots[size_index(port.size)];
         let n = left.len();
-        for (((b, x), g), (br, xr)) in s.bus_l[..n].iter_mut().zip(left).zip(gain).zip(s.bus_r[..n].iter_mut().zip(right)) {
+        for (((b, x), g), (br, xr)) in
+            s.bus_l[..n].iter_mut().zip(left).zip(gain).zip(s.bus_r[..n].iter_mut().zip(right))
+        {
             *b += x * g;
             *br += xr * g;
         }

@@ -71,7 +71,10 @@ pub struct Convolver {
 
 impl fmt::Debug for Convolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Convolver").field("parts", &self.parts).field("steps", &self.steps).finish_non_exhaustive()
+        f.debug_struct("Convolver")
+            .field("parts", &self.parts)
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
     }
 }
 
@@ -165,7 +168,8 @@ impl Convolver {
             let take = (PARTITION - self.fill).min(n - i);
             for (k, (input, out)) in [(in_l, &mut *out_l), (in_r, &mut *out_r)].into_iter().enumerate() {
                 let c = &mut self.ch[k];
-                c.input[PARTITION + self.fill..PARTITION + self.fill + take].copy_from_slice(&input[i..i + take]);
+                c.input[PARTITION + self.fill..PARTITION + self.fill + take]
+                    .copy_from_slice(&input[i..i + take]);
                 for (o, y) in out[i..i + take].iter_mut().zip(&c.output[self.fill..self.fill + take]) {
                     *o += y;
                 }
