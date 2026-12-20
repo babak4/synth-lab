@@ -8,7 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Depends on synth-core (help ids, registry) once R1.8 adds the loader.
+synth-core.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
