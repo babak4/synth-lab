@@ -8,6 +8,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      # The audio tests run in headless Chromium (Vitest browser mode).
+      - run: npx playwright install --with-deps chromium
       - run: npm run check
   e2e:
     runs-on: ubuntu-latest
@@ -17,4 +19,9 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npx playwright install --with-deps
+      # Runners have no sound device, and without one Firefox never resolves AudioContext.resume().
+      # PulseAudio provides a null output.
+      - run: |
+          sudo apt-get install -y pulseaudio
+          pulseaudio --daemonize --exit-idle-time=-1
       - run: npm run e2e
