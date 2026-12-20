@@ -1,0 +1,14 @@
+[package]
+name = "synth-dsp"
+description = "Sample processing for Synth Lab: oscillators, filters, envelopes, effects; allocation-free"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Depends on synth-core (patch params, engine commands) once phase R2 adds code.
+
+[lints]
+workspace = true

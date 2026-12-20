@@ -73,6 +73,15 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 `CLAUDE.md` has more detail on the architecture, and single-test commands.
 
+### The Rust desktop port
+
+A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phase R0 (workspace, parameter registry and contracts) is in place; the app itself opens an empty window for now. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
+
+```bash
+make desktop        # build and open the desktop app [cd desktop && cargo run -p synth-app]
+make desktop-check  # rustfmt, clippy, tests and cargo deny (what CI runs) [cd desktop && cargo xtask check]
+```
+
 ## Technology
 
 TypeScript (strict), React 19, Zustand, Vite, and the Web Audio API. Audio code is kept separate from the UI and talks to it through a small engine interface. The delay and pulse oscillator are AudioWorklets. Tests use Vitest (including real audio rendering in Chromium through `OfflineAudioContext`) and Playwright. Help content is Markdown with YAML front-matter, validated at build time.
@@ -83,6 +92,7 @@ Documentation in this repo:
 - `synth-lab-implementation-plan.md`: the phased task plan and its status.
 - `docs/performance.md`: audio capacity measurements.
 - `docs/content-review.md`: status of the help-content accuracy review.
+- `docs/rust-desktop-port-plan.md`: the plan for the native macOS port in Rust, and its status.
 
 ## Roadmap
 
@@ -107,6 +117,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 **Next**
 
+- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phase R0 done, phase R1 next
 - [ ] Composition tool: recording from the keyboard (with quantise) and a velocity lane
 - [ ] Help content for typed values, the tabbed layout and the composition tool
 - [ ] Accessibility pass, performance profiling on target hardware (including an M1 MacBook Air), cross-browser test suite

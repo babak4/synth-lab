@@ -1,0 +1,21 @@
+[package]
+name = "synth-app"
+description = "Synth Lab desktop app: the composition root that wires audio, state and UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "synth-lab"
+path = "src/main.rs"
+
+[dependencies]
+# The composition root ends up depending on every crate; each is added when it is first wired in.
+synth-ui.workspace = true
+eframe.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

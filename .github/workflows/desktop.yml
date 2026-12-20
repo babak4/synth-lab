@@ -1,0 +1,23 @@
+name: Desktop (Rust)
+on:
+  push:
+    paths: ['desktop/**', 'src/presets/**', 'content/**', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['desktop/**', 'src/presets/**', 'content/**', '.github/workflows/desktop.yml']
+jobs:
+  check:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain version comes from desktop/rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo xtask check
