@@ -6,6 +6,7 @@
 pub mod allocator;
 pub mod analysis;
 pub mod effects;
+pub mod engine;
 pub mod envelope;
 pub mod filter;
 pub mod fingerprint;
@@ -20,3 +21,4 @@ pub mod process;
 pub mod rate;
 pub mod render;
 pub mod sequencer;
+pub mod voice;
