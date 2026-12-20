@@ -70,5 +70,3 @@ Synth Lab is a browser subtractive synth with a keyboard player, and a planned m
 - Canvas visualisers all subscribe to one `requestAnimationFrame` loop in `ui/visualisers/raf-loop.ts`; do not add a loop per canvas.
 - Phase status and remaining work are tracked in `synth-lab-implementation-plan.md`. Phase 5 (sequencer, piano roll, undo, recording, persistence) and T6 are not implemented.
 - Work is on `main` and pushed to `origin` (github.com/babak4/synth-lab). `README.md` holds the user-facing overview and roadmap; keep it in step when a phase completes.
-
-@AGENTS.md
