@@ -4,7 +4,9 @@
 #![allow(clippy::many_single_char_names, clippy::large_types_passed_by_value)]
 
 use synth_core::contracts::{EnvStage, Seconds};
-use synth_core::params::{ParamId, ParamKind, ParamValue, PatchParams, VoiceMode, Waveform, WaveformOrOff};
+use synth_core::params::{
+    Division, ParamId, ParamKind, ParamValue, PatchParams, VoiceMode, Waveform, WaveformOrOff,
+};
 
 use super::*;
 use crate::measure::{
@@ -372,7 +374,6 @@ fn a_future_note_is_the_t0_note_shifted() {
 }
 
 #[test]
-#[ignore = "needs the R2.5 effects chain"]
 fn delay_echoes_and_reverb_tails_after_the_note_ends() {
     let dry_p = PatchParams { amp_env_release: 0.01, amp_env_decay: 0.01, ..patch() };
     let wet_p = PatchParams {

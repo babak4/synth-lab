@@ -21,18 +21,19 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use synth_core::contracts::{Seconds, VoiceState};
-use synth_core::params::{
-    FilterType, LfoDestination, LfoShape, ParamId, PatchParams, SubWaveform, Waveform, WaveformOrOff,
-};
+use synth_core::contracts::{SampleTime, Seconds, VoiceState};
+use synth_core::modulation::{FILTER_ENV_CENTS, velocity_scale};
+use synth_core::params::{ParamId, PatchParams};
 use synth_core::pitch::mtof;
-use synth_core::viz::plots::{FILTER_ENV_CENTS, LFO_CUTOFF_CENTS};
 
 use crate::allocator::{AllocVoice, TriggerOpts};
+use crate::envelope::{Envelope, EnvelopeShape};
+use crate::filter::{Biquad, BiquadParams, filter_q, key_track_cents};
+use crate::lfo::{Lfo, LfoSettings, ModOutputs};
+use crate::osc::tuning::{osc_cents, sub_cents};
+use crate::osc::{Noise, OscSlot, SlotInputs, SlotKind};
 use crate::param::SmoothedParam;
 use crate::process::BLOCK;
-// TEMP until R2.x merged: swap these for the real oscillator, filter, envelope and LFO.
-use crate::stand_in::{Biquad, Env, EnvShape, FilterKind, Lfo, Noise, Osc, OscKind};
 
 /// Pitch glide reaches about 99% of the way in the glide time.
 const GLIDE_TAU_DIV: f64 = 4.6;
@@ -41,14 +42,9 @@ const SMOOTH: f64 = 0.01 / 3.0;
 /// After a steal fade, the voice ends this much later.
 const STEAL_TAIL: f64 = 0.002;
 
-/// What full LFO depth means per destination (`LFO_SCALE` in `core/dsp/modulation.ts`).
-pub const LFO_PITCH_CENTS: f64 = 200.0;
-pub const LFO_AMP_SCALE: f64 = 0.5;
-pub const LFO_PW_SCALE: f64 = 0.45;
-
-/// `setTargetAtTime` for a change that happens now (`t` is the frame being rendered next): pins
-/// the current value first, so the timeline holds one event however many changes arrive.
-/// (`SmoothedParam::prune` keeps target curves, so plain `set_target_at_time` calls would pile up.)
+/// `setTargetAtTime(target, t, tau)` for a change that happens now (`t` is the next frame to
+/// render): pins the current value first, so the timeline holds one event however many changes
+/// arrive, including on idle pool voices that do not render (and so never prune).
 fn retarget(p: &mut SmoothedParam, target: f64, t: f64, tau: f64) {
     p.set_value(p.value_at(t));
     p.set_target_at_time(target, t, tau);
@@ -56,51 +52,8 @@ fn retarget(p: &mut SmoothedParam, target: f64, t: f64, tau: f64) {
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-/// `(1 − s) + s·velocity/127`: sensitivity 0 ignores velocity.
-pub fn velocity_scale(velocity: u8, sensitivity: f64) -> f64 {
-    1.0 - sensitivity + sensitivity * (f64::from(velocity) / 127.0)
-}
-
-fn kind_a(w: Waveform) -> OscKind {
-    match w {
-        Waveform::Sine => OscKind::Sine,
-        Waveform::Triangle => OscKind::Triangle,
-        Waveform::Sawtooth => OscKind::Sawtooth,
-        Waveform::Square => OscKind::Square,
-        Waveform::Pulse => OscKind::Pulse,
-    }
-}
-
-fn kind_b(w: WaveformOrOff) -> OscKind {
-    match w {
-        WaveformOrOff::Off => OscKind::Off,
-        WaveformOrOff::Sine => OscKind::Sine,
-        WaveformOrOff::Triangle => OscKind::Triangle,
-        WaveformOrOff::Sawtooth => OscKind::Sawtooth,
-        WaveformOrOff::Square => OscKind::Square,
-        WaveformOrOff::Pulse => OscKind::Pulse,
-    }
-}
-
-fn kind_sub(w: SubWaveform) -> OscKind {
-    match w {
-        SubWaveform::Off => OscKind::Off,
-        SubWaveform::Sine => OscKind::Sine,
-        SubWaveform::Square => OscKind::Square,
-    }
-}
-
-fn filter_kind(t: FilterType) -> FilterKind {
-    match t {
-        FilterType::Lowpass => FilterKind::Lowpass,
-        FilterType::Highpass => FilterKind::Highpass,
-        FilterType::Bandpass => FilterKind::Bandpass,
-        FilterType::Notch => FilterKind::Notch,
-    }
-}
-
-fn amp_shape(p: &PatchParams) -> EnvShape {
-    EnvShape {
+fn amp_shape(p: &PatchParams) -> EnvelopeShape {
+    EnvelopeShape {
         attack: p.amp_env_attack,
         decay: p.amp_env_decay,
         sustain: p.amp_env_sustain,
@@ -108,8 +61,8 @@ fn amp_shape(p: &PatchParams) -> EnvShape {
     }
 }
 
-fn filter_shape(p: &PatchParams) -> EnvShape {
-    EnvShape {
+fn filter_shape(p: &PatchParams) -> EnvelopeShape {
+    EnvelopeShape {
         attack: p.filter_env_attack,
         decay: p.filter_env_decay,
         sustain: p.filter_env_sustain,
@@ -117,21 +70,54 @@ fn filter_shape(p: &PatchParams) -> EnvShape {
     }
 }
 
-/// Per-sample control signals, filled once per render call.
+fn lfo_settings(p: &PatchParams, rate_hz: f64) -> LfoSettings {
+    LfoSettings { shape: p.lfo_shape, rate_hz, depth: p.lfo_depth, destination: p.lfo_destination }
+}
+
+/// One block of LFO output and what it does to each destination (filled by [`Lfo::process_mod`]).
+#[derive(Debug, Clone)]
+pub struct ModBlock {
+    pub raw: [f32; BLOCK],
+    pub pitch_cents: [f32; BLOCK],
+    pub cutoff_cents: [f32; BLOCK],
+    pub amp_gain: [f32; BLOCK],
+    pub pulse_width: [f32; BLOCK],
+}
+
+impl Default for ModBlock {
+    fn default() -> Self {
+        let z = [0.0; BLOCK];
+        Self { raw: z, pitch_cents: z, cutoff_cents: z, amp_gain: [1.0; BLOCK], pulse_width: z }
+    }
+}
+
+impl ModBlock {
+    /// Renders `n` frames of `lfo` starting at `start` into this block.
+    pub fn fill(&mut self, lfo: &mut Lfo, n: usize, start: SampleTime) {
+        let mut out = ModOutputs {
+            raw: &mut self.raw[..n],
+            pitch_cents: &mut self.pitch_cents[..n],
+            cutoff_cents: &mut self.cutoff_cents[..n],
+            amp_gain: &mut self.amp_gain[..n],
+            pulse_width: &mut self.pulse_width[..n],
+        };
+        lfo.process_mod(&mut out, start);
+    }
+}
+
+/// Per-voice work buffers.
 #[derive(Debug, Clone)]
 struct Scratch {
     hz: [f32; BLOCK],
-    det_a: [f32; BLOCK],
-    det_b: [f32; BLOCK],
-    det_sub: [f32; BLOCK],
-    pw_a: [f32; BLOCK],
-    pw_b: [f32; BLOCK],
     mix_a: [f32; BLOCK],
     mix_b: [f32; BLOCK],
     mix_sub: [f32; BLOCK],
     mix_noise: [f32; BLOCK],
     out_gain: [f32; BLOCK],
-    lfo: [f32; BLOCK],
+    osc: [f32; BLOCK],
+    sum: [f32; BLOCK],
+    env: [f32; BLOCK],
+    own: ModBlock,
 }
 
 impl Scratch {
@@ -139,17 +125,15 @@ impl Scratch {
         let z = [0.0; BLOCK];
         Self {
             hz: z,
-            det_a: z,
-            det_b: z,
-            det_sub: z,
-            pw_a: z,
-            pw_b: z,
             mix_a: z,
             mix_b: z,
             mix_sub: z,
             mix_noise: z,
             out_gain: z,
-            lfo: z,
+            osc: z,
+            sum: z,
+            env: z,
+            own: ModBlock::default(),
         }
     }
 }
@@ -170,29 +154,22 @@ pub struct Voice {
     retire_at: Option<f64>,
 
     hz: SmoothedParam,
-    det_a: SmoothedParam,
-    det_b: SmoothedParam,
-    det_sub: SmoothedParam,
-    pw_a: SmoothedParam,
-    pw_b: SmoothedParam,
     mix_a: SmoothedParam,
     mix_b: SmoothedParam,
     mix_sub: SmoothedParam,
     mix_noise: SmoothedParam,
     cutoff: SmoothedParam,
-    q: SmoothedParam,
     key_track: SmoothedParam,
     env_amount: SmoothedParam,
     out_gain: SmoothedParam,
 
-    amp_env: Env,
-    filter_env: Env,
-    osc_a: Osc,
-    osc_b: Osc,
-    sub: Osc,
+    amp_env: Envelope,
+    filter_env: Envelope,
+    osc_a: OscSlot,
+    osc_b: OscSlot,
+    sub: OscSlot,
     noise: Noise,
     filter: Biquad,
-    filter_type: FilterKind,
     own_lfo: Lfo,
     uses_own_lfo: bool,
     scratch: Box<Scratch>,
@@ -213,29 +190,22 @@ impl Voice {
             triggered: false,
             retire_at: None,
             hz: SmoothedParam::new(0.0),
-            det_a: SmoothedParam::new(0.0),
-            det_b: SmoothedParam::new(0.0),
-            det_sub: SmoothedParam::new(0.0),
-            pw_a: SmoothedParam::new(p.osc_a_pulse_width),
-            pw_b: SmoothedParam::new(p.osc_b_pulse_width),
             mix_a: SmoothedParam::new(p.mix_osc_a),
             mix_b: SmoothedParam::new(p.mix_osc_b),
             mix_sub: SmoothedParam::new(p.mix_sub),
             mix_noise: SmoothedParam::new(p.mix_noise),
             cutoff: SmoothedParam::new(p.filter_cutoff),
-            q: SmoothedParam::new(p.filter_resonance),
             key_track: SmoothedParam::new(0.0),
             env_amount: SmoothedParam::new(p.filter_env_amount * FILTER_ENV_CENTS),
             out_gain: SmoothedParam::new(1.0),
-            amp_env: Env::new(),
-            filter_env: Env::new(),
-            osc_a: Osc::new(kind_a(p.osc_a_waveform)),
-            osc_b: Osc::new(kind_b(p.osc_b_waveform)),
-            sub: Osc::new(kind_sub(p.sub_waveform)),
+            amp_env: Envelope::new(sample_rate),
+            filter_env: Envelope::new(sample_rate),
+            osc_a: OscSlot::new(p.osc_a_waveform, sample_rate),
+            osc_b: OscSlot::new(p.osc_b_waveform, sample_rate),
+            sub: OscSlot::new(p.sub_waveform, sample_rate),
             noise: Noise::new(1),
-            filter: Biquad::new(),
-            filter_type: filter_kind(p.filter_type),
-            own_lfo: Lfo::new(),
+            filter: Biquad::new(p.filter_type, BiquadParams::default(), sample_rate),
+            own_lfo: Lfo::new(sample_rate, lfo_settings(&p, p.lfo_rate), 1),
             uses_own_lfo: false,
             scratch: Box::new(Scratch::new()),
         };
@@ -266,9 +236,9 @@ impl Voice {
         self.uses_own_lfo
     }
 
-    /// 0 to 1 position of the voice's own LFO.
-    pub fn own_lfo_phase(&self) -> f64 {
-        self.own_lfo.phase()
+    /// 0 to 1 position of the voice's own LFO at audio time `t`.
+    pub fn own_lfo_phase(&self, t: f64) -> f64 {
+        self.own_lfo.phase_at(t)
     }
 
     /// UI snapshot at audio time `t`. `shared_lfo_phase` is used unless the voice has its own LFO.
@@ -280,13 +250,22 @@ impl Voice {
             held: self.held,
             amp: self.amp_env.stage_at(t),
             filter: self.filter_env.stage_at(t),
-            lfo_phase: if self.uses_own_lfo { self.own_lfo.phase() } else { shared_lfo_phase },
+            lfo_phase: if self.uses_own_lfo { self.own_lfo.phase_at(t) } else { shared_lfo_phase },
         }
     }
 
-    /// Updates the voice's own LFO (only audible when it uses one).
-    pub fn set_lfo(&mut self, shape: LfoShape, rate_hz: f64) {
-        self.own_lfo.set(shape, rate_hz);
+    /// Updates the voice's own LFO (only audible when it uses one) at time `t`.
+    pub fn set_lfo(&mut self, settings: LfoSettings, t: f64) {
+        if !(self.active && self.uses_own_lfo) {
+            // Not rendering, so its timelines would never prune: rebuild it settled instead.
+            self.own_lfo = Lfo::new(self.sample_rate, settings, self.id | 1);
+            return;
+        }
+        let l = &mut self.own_lfo;
+        l.set_shape(settings.shape, t);
+        l.set_rate(settings.rate_hz, t);
+        l.set_depth(settings.depth, t);
+        l.set_destination(settings.destination, t);
     }
 
     /// Applies patch parameter `id` from `params` (the engine's whole patch) at time `t`.
@@ -295,9 +274,9 @@ impl Voice {
         self.params = *params;
         let p = &self.params;
         match id {
-            ParamId::OscAWaveform => self.osc_a.kind = kind_a(p.osc_a_waveform),
-            ParamId::OscBWaveform => self.osc_b.kind = kind_b(p.osc_b_waveform),
-            ParamId::SubWaveform => self.sub.kind = kind_sub(p.sub_waveform),
+            ParamId::OscAWaveform => self.osc_a.set_kind(p.osc_a_waveform, t),
+            ParamId::OscBWaveform => self.osc_b.set_kind(p.osc_b_waveform, t),
+            ParamId::SubWaveform => self.sub.set_kind(p.sub_waveform, t),
             ParamId::OscAOctave
             | ParamId::OscASemitone
             | ParamId::OscAFine
@@ -305,18 +284,18 @@ impl Voice {
             | ParamId::OscBSemitone
             | ParamId::OscBFine
             | ParamId::SubOctave => self.apply_tuning(t, true),
-            ParamId::OscAPulseWidth => retarget(&mut self.pw_a, p.osc_a_pulse_width, t, SMOOTH),
-            ParamId::OscBPulseWidth => retarget(&mut self.pw_b, p.osc_b_pulse_width, t, SMOOTH),
+            ParamId::OscAPulseWidth => self.osc_a.set_pulse_width(p.osc_a_pulse_width, t, SMOOTH * 3.0),
+            ParamId::OscBPulseWidth => self.osc_b.set_pulse_width(p.osc_b_pulse_width, t, SMOOTH * 3.0),
             ParamId::MixOscA => retarget(&mut self.mix_a, p.mix_osc_a, t, SMOOTH),
             ParamId::MixOscB => retarget(&mut self.mix_b, p.mix_osc_b, t, SMOOTH),
             ParamId::MixSub => retarget(&mut self.mix_sub, p.mix_sub, t, SMOOTH),
             ParamId::MixNoise => retarget(&mut self.mix_noise, p.mix_noise, t, SMOOTH),
             ParamId::FilterType => {
-                self.filter_type = filter_kind(p.filter_type);
-                self.q.set_value(p.filter_resonance);
+                self.filter.set_type(p.filter_type);
+                self.filter.set_resonance(p.filter_resonance);
             }
             ParamId::FilterCutoff => retarget(&mut self.cutoff, p.filter_cutoff, t, SMOOTH),
-            ParamId::FilterResonance => retarget(&mut self.q, p.filter_resonance, t, SMOOTH),
+            ParamId::FilterResonance => self.filter.set_resonance(p.filter_resonance),
             ParamId::FilterEnvAmount => {
                 retarget(&mut self.env_amount, p.filter_env_amount * FILTER_ENV_CENTS, t, SMOOTH);
             }
@@ -373,76 +352,76 @@ impl Voice {
         }
     }
 
-    /// Adds up to [`BLOCK`] frames starting at audio time `t0` into `out`. `shared_lfo` holds the
-    /// engine LFO's raw ±1 output for the same frames.
-    #[allow(clippy::many_single_char_names)]
-    pub fn render(&mut self, out: &mut [f32], t0: f64, shared_lfo: &[f32]) {
+    /// Adds up to [`BLOCK`] frames starting at frame `start` into `out`. `shared` holds the
+    /// engine LFO's output for the same frames (used unless the voice runs its own LFO).
+    pub fn render(&mut self, out: &mut [f32], start: SampleTime, shared: &ModBlock) {
         if !self.active {
             return;
         }
         let n = out.len().min(BLOCK);
         let sr = self.sample_rate;
         let dt = 1.0 / sr;
+        let t0 = start.0 as f64 * dt;
         let s = &mut *self.scratch;
         self.hz.fill(&mut s.hz[..n], t0, dt);
-        self.det_a.fill(&mut s.det_a[..n], t0, dt);
-        self.det_b.fill(&mut s.det_b[..n], t0, dt);
-        self.det_sub.fill(&mut s.det_sub[..n], t0, dt);
-        self.pw_a.fill(&mut s.pw_a[..n], t0, dt);
-        self.pw_b.fill(&mut s.pw_b[..n], t0, dt);
         self.mix_a.fill(&mut s.mix_a[..n], t0, dt);
         self.mix_b.fill(&mut s.mix_b[..n], t0, dt);
         self.mix_sub.fill(&mut s.mix_sub[..n], t0, dt);
         self.mix_noise.fill(&mut s.mix_noise[..n], t0, dt);
         self.out_gain.fill(&mut s.out_gain[..n], t0, dt);
         if self.uses_own_lfo {
-            self.own_lfo.render(&mut s.lfo[..n], sr);
-        } else {
-            s.lfo[..n].copy_from_slice(&shared_lfo[..n]);
+            s.own.fill(&mut self.own_lfo, n, start);
+        }
+        let m = if self.uses_own_lfo { &s.own } else { shared };
+
+        let inputs = SlotInputs {
+            pitch_hz: &s.hz[..n],
+            pitch_mod_cents: Some(&m.pitch_cents[..n]),
+            pw_mod: Some(&m.pulse_width[..n]),
+        };
+        let sum = &mut s.sum[..n];
+        sum.fill(0.0);
+        let osc = &mut s.osc[..n];
+        for (slot, mix) in
+            [(&mut self.osc_a, &s.mix_a), (&mut self.osc_b, &s.mix_b), (&mut self.sub, &s.mix_sub)]
+        {
+            if slot.kind() == SlotKind::Off && !slot.is_active() {
+                continue;
+            }
+            slot.process(inputs, osc, t0);
+            for ((y, &x), &g) in sum.iter_mut().zip(osc.iter()).zip(&mix[..n]) {
+                *y += x * g;
+            }
+        }
+        if s.mix_noise[..n].iter().any(|&g| g != 0.0) {
+            self.noise.process(osc);
+            for ((y, &x), &g) in sum.iter_mut().zip(osc.iter()).zip(&s.mix_noise[..n]) {
+                *y += x * g;
+            }
         }
 
-        let p = &self.params;
-        let depth = p.lfo_depth;
-        let (pitch_d, cutoff_d, amp_d, pw_d) = match p.lfo_destination {
-            LfoDestination::Pitch => (depth * LFO_PITCH_CENTS, 0.0, 0.0, 0.0),
-            LfoDestination::Cutoff => (0.0, depth * LFO_CUTOFF_CENTS, 0.0, 0.0),
-            LfoDestination::Amp => (0.0, 0.0, depth * LFO_AMP_SCALE, 0.0),
-            LfoDestination::PulseWidth => (0.0, 0.0, 0.0, depth * LFO_PW_SCALE),
-        };
-
-        // k-rate filter: one coefficient set per call.
+        // k-rate filter: cutoff modulation in cents on detune, once per call.
         let cents = self.key_track.value_at(t0)
             + self.env_amount.value_at(t0) * self.filter_env.value_at(t0)
-            + cutoff_d * f64::from(s.lfo[0]);
-        let f = self.cutoff.value_at(t0) * (cents / 1200.0).exp2();
-        self.filter.set(self.filter_type, f, self.q.value_at(t0), sr);
-        self.cutoff.prune(t0);
-        self.q.prune(t0);
-        self.key_track.prune(t0);
-        self.env_amount.prune(t0);
-
-        let retire = self.retire_at.unwrap_or(f64::INFINITY);
-        for (i, o) in out.iter_mut().enumerate().take(n) {
-            let t = t0 + i as f64 * dt;
-            if t >= retire {
-                self.end();
-                return;
-            }
-            let lfo = f64::from(s.lfo[i]);
-            let base = f64::from(s.hz[i]) * (pitch_d * lfo / 1200.0).exp2();
-            let ha = base * (f64::from(s.det_a[i]) / 1200.0).exp2();
-            let hb = base * (f64::from(s.det_b[i]) / 1200.0).exp2();
-            let hs = base * (f64::from(s.det_sub[i]) / 1200.0).exp2();
-            let pwm = pw_d * lfo;
-            let x = f64::from(s.mix_a[i]) * self.osc_a.next(ha, f64::from(s.pw_a[i]) + pwm, sr)
-                + f64::from(s.mix_b[i]) * self.osc_b.next(hb, f64::from(s.pw_b[i]) + pwm, sr)
-                + f64::from(s.mix_sub[i]) * self.sub.next(hs, 0.5, sr)
-                + f64::from(s.mix_noise[i]) * self.noise.next();
-            let y = self.filter.next(x);
-            let tremolo = 1.0 + amp_d * (lfo - 1.0);
-            *o += (y * self.amp_env.value_at(t) * tremolo * f64::from(s.out_gain[i])) as f32;
+            + f64::from(m.cutoff_cents[0]);
+        self.filter.set_frequency(self.cutoff.value_at(t0));
+        self.filter.set_detune(cents);
+        self.filter.process(sum);
+        let t_end = t0 + n as f64 * dt;
+        for p in [&mut self.cutoff, &mut self.key_track, &mut self.env_amount] {
+            p.prune(t_end);
         }
-        if t0 + n as f64 * dt >= retire {
+        self.filter_env.prune(t_end);
+
+        let env = &mut s.env[..n];
+        self.amp_env.fill(env, t0, dt);
+        let retire = self.retire_at.unwrap_or(f64::INFINITY);
+        // Frames at or after the retire time are silent.
+        let live = if retire < t_end { (((retire - t0) * sr).ceil().max(0.0) as usize).min(n) } else { n };
+        for i in 0..live {
+            out[i] += sum[i] * env[i] * m.amp_gain[i] * s.out_gain[i];
+        }
+        if retire <= t_end {
             self.end();
         }
     }
@@ -453,54 +432,58 @@ impl Voice {
     }
 
     fn key_track_cents(&self, pitch: u8) -> f64 {
-        self.params.filter_key_tracking * (f64::from(pitch) - 60.0) * 100.0
+        key_track_cents(self.params.filter_key_tracking, f64::from(pitch))
     }
 
     fn apply_tuning(&mut self, t: f64, smooth: bool) {
         let p = &self.params;
-        let a = p.osc_a_octave * 1200.0 + p.osc_a_semitone * 100.0 + p.osc_a_fine;
-        let b = p.osc_b_octave * 1200.0 + p.osc_b_semitone * 100.0 + p.osc_b_fine;
-        let sub = a + p.sub_octave * 1200.0; // the sub follows oscillator A
-        for (param, v) in [(&mut self.det_a, a), (&mut self.det_b, b), (&mut self.det_sub, sub)] {
-            if smooth {
-                retarget(param, v, t, SMOOTH);
-            } else {
-                *param = SmoothedParam::new(v);
-            }
-        }
+        let a = osc_cents(p.osc_a_octave, p.osc_a_semitone, p.osc_a_fine);
+        let b = osc_cents(p.osc_b_octave, p.osc_b_semitone, p.osc_b_fine);
+        let sub = sub_cents(a, p.sub_octave); // the sub follows oscillator A
+        let smooth_s = if smooth { SMOOTH * 3.0 } else { 0.0 };
+        self.osc_a.set_detune(a, t, smooth_s);
+        self.osc_b.set_detune(b, t, smooth_s);
+        self.sub.set_detune(sub, t, smooth_s);
     }
 
     /// Fresh state for a new life, from the current patch copy.
     fn reset_from_params(&mut self) {
         let p = self.params;
+        let sr = self.sample_rate;
         self.pitch = None;
         self.velocity = 0;
         self.held = false;
         self.triggered = false;
         self.retire_at = None;
         self.hz = SmoothedParam::new(0.0);
-        self.pw_a = SmoothedParam::new(p.osc_a_pulse_width);
-        self.pw_b = SmoothedParam::new(p.osc_b_pulse_width);
         self.mix_a = SmoothedParam::new(p.mix_osc_a);
         self.mix_b = SmoothedParam::new(p.mix_osc_b);
         self.mix_sub = SmoothedParam::new(p.mix_sub);
         self.mix_noise = SmoothedParam::new(p.mix_noise);
         self.cutoff = SmoothedParam::new(p.filter_cutoff);
-        self.q = SmoothedParam::new(p.filter_resonance);
         self.key_track = SmoothedParam::new(0.0);
         self.env_amount = SmoothedParam::new(p.filter_env_amount * FILTER_ENV_CENTS);
         self.out_gain = SmoothedParam::new(1.0);
+        self.osc_a.reset(p.osc_a_waveform.into());
+        self.osc_b.reset(p.osc_b_waveform.into());
+        self.sub.reset(p.sub_waveform.into());
         self.apply_tuning(0.0, false);
-        self.amp_env.reset();
-        self.filter_env.reset();
+        self.osc_a.set_pulse_width(p.osc_a_pulse_width, 0.0, 0.0);
+        self.osc_b.set_pulse_width(p.osc_b_pulse_width, 0.0, 0.0);
+        self.amp_env = Envelope::new(sr);
+        self.filter_env = Envelope::new(sr);
         self.amp_env.set_shape(amp_shape(&p));
         self.filter_env.set_shape(filter_shape(&p));
-        self.osc_a.reset();
-        self.osc_a = Osc::new(kind_a(p.osc_a_waveform));
-        self.osc_b = Osc::new(kind_b(p.osc_b_waveform));
-        self.sub = Osc::new(kind_sub(p.sub_waveform));
-        self.filter.reset();
-        self.filter_type = filter_kind(p.filter_type);
+        self.filter = Biquad::new(
+            p.filter_type,
+            BiquadParams {
+                frequency: p.filter_cutoff,
+                q: filter_q(p.filter_resonance, p.filter_type),
+                gain: 0.0,
+                detune: 0.0,
+            },
+            sr,
+        );
         self.uses_own_lfo = p.lfo_retrigger;
     }
 }
@@ -517,7 +500,7 @@ impl AllocVoice for Voice {
     fn start(&mut self, _time: Seconds) {
         self.reset_from_params();
         self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        self.noise = Noise::new(self.id.wrapping_mul(0x9E37_79B9));
+        self.noise.reseed(self.id.wrapping_mul(0x9E37_79B9));
         self.active = true;
     }
 
@@ -541,16 +524,25 @@ impl AllocVoice for Voice {
             self.hz.set_value(hz);
         }
         self.key_track.set_value(self.key_track_cents(pitch));
+        if first {
+            for slot in [&mut self.osc_a, &mut self.osc_b, &mut self.sub] {
+                slot.start(t);
+            }
+        }
 
         if self.uses_own_lfo && (first || !opts.legato) {
-            self.own_lfo.restart(); // retrigger: the LFO cycle begins with the note
+            self.own_lfo.restart(t); // retrigger: the LFO cycle begins with the note
         }
         self.triggered = true;
         if opts.legato && !first {
             return; // legato: pitch changes, envelopes keep running
         }
-        self.amp_env.gate_on(t, amp_shape(&p), velocity_scale(velocity, p.amp_env_velocity));
-        self.filter_env.gate_on(t, filter_shape(&p), velocity_scale(velocity, p.filter_env_velocity));
+        self.amp_env.gate_on(t, amp_shape(&p), velocity_scale(f64::from(velocity), p.amp_env_velocity));
+        self.filter_env.gate_on(
+            t,
+            filter_shape(&p),
+            velocity_scale(f64::from(velocity), p.filter_env_velocity),
+        );
     }
 
     fn release(&mut self, time: Seconds) -> Seconds {

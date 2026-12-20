@@ -20,14 +20,14 @@
 //! and handed back through [`Engine::take_retired`], to be dropped off the audio thread.
 
 use synth_core::contracts::{CommandKind, EngineCommand, SampleTime, Seconds, TrackSlot, VoiceState};
-use synth_core::params::{Division, ParamError, ParamId, ParamValue, PatchParams};
+use synth_core::params::{ParamError, ParamId, ParamValue, PatchParams};
 
 use crate::allocator::VoiceAllocator;
-use crate::param::SmoothedParam;
+use crate::effects::{EffectsChain, ReverbHub};
+use crate::lfo::{Lfo, LfoSettings};
 use crate::process::{BLOCK, ProcessStereo};
-// TEMP until R2.4 merged: the real LFO.
-use crate::stand_in::Lfo;
-use crate::voice::Voice;
+use crate::rate::{RateSettings, effective_rate_hz};
+use crate::voice::{ModBlock, Voice};
 
 /// Pre-effects trim: eight full-level sawtooth voices stay below clipping at the default −12 dB
 /// master volume.
@@ -36,8 +36,6 @@ pub const VOICE_BUS_GAIN: f64 = 0.6;
 pub const QUEUE_CAPACITY: usize = 1024;
 /// Replaced patches kept for [`Engine::take_retired`].
 pub const RETIRED_CAPACITY: usize = 16;
-/// Track-gain ramp time constant (`setTargetAtTime(g, t, 0.015 / 3)`).
-const TRACK_GAIN_TAU: f64 = 0.015 / 3.0;
 
 /// Where a parameter goes (the JS `Route`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,21 +113,18 @@ pub const fn route_of(id: ParamId) -> Route {
     }
 }
 
-/// Beats in one division (a whole note is four quarter-note beats).
-fn division_beats(d: Division) -> f64 {
-    match d {
-        Division::Whole => 4.0,
-        Division::Half => 2.0,
-        Division::Quarter => 1.0,
-        Division::Eighth => 0.5,
-        Division::Sixteenth => 0.25,
-        Division::ThirtySecond => 0.125,
-    }
-}
-
 /// The LFO rate in Hz: free, or one cycle per division at `bpm`.
 pub fn lfo_rate_hz(p: &PatchParams, bpm: f64) -> f64 {
-    if p.lfo_sync { bpm / 60.0 / division_beats(p.lfo_division) } else { p.lfo_rate }
+    effective_rate_hz(RateSettings { sync: p.lfo_sync, rate_hz: p.lfo_rate, division: p.lfo_division, bpm })
+}
+
+fn lfo_settings(p: &PatchParams, bpm: f64) -> LfoSettings {
+    LfoSettings {
+        shape: p.lfo_shape,
+        rate_hz: lfo_rate_hz(p, bpm),
+        depth: p.lfo_depth,
+        destination: p.lfo_destination,
+    }
 }
 
 /// One track's synth. See the module docs.
@@ -146,10 +141,11 @@ pub struct Engine {
     /// Kept boxed so taking one in and handing it back never frees on the audio thread.
     #[allow(clippy::vec_box)]
     retired: Vec<Box<PatchParams>>,
-    track_gain: SmoothedParam,
+    effects: EffectsChain,
+    /// The engine's private reverb hub (a standalone engine). `None` only while it is lent out.
+    hub: Option<ReverbHub>,
     bus: [f32; BLOCK],
-    lfo_buf: [f32; BLOCK],
-    gain_buf: [f32; BLOCK],
+    modulation: Box<ModBlock>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -169,19 +165,21 @@ impl Engine {
         allocator.set_mode(p.voice_mode, Seconds(0.0));
         allocator.set_max_voices(p.voice_count, Seconds(0.0));
         allocator.set_glide(p.voice_glide);
+        let mut hub = ReverbHub::new(sample_rate);
+        let effects = EffectsChain::new(sample_rate, &p, &mut hub);
         let mut engine = Self {
             sample_rate,
             params: p,
             bpm: 120.0,
             frame: 0,
             allocator,
-            lfo: Lfo::new(),
+            lfo: Lfo::new(sample_rate, lfo_settings(&p, 120.0), 0x5EED),
             queue: Vec::with_capacity(QUEUE_CAPACITY),
             retired: Vec::with_capacity(RETIRED_CAPACITY),
-            track_gain: SmoothedParam::new(1.0),
+            effects,
+            hub: Some(hub),
             bus: [0.0; BLOCK],
-            lfo_buf: [0.0; BLOCK],
-            gain_buf: [0.0; BLOCK],
+            modulation: Box::default(),
         };
         engine.apply_lfo(0.0);
         engine
@@ -280,14 +278,14 @@ impl Engine {
     /// [`Engine::write_voice_states`].
     pub fn voice_states(&self) -> Vec<VoiceState> {
         let t = self.current_time().0;
-        let shared = self.lfo.phase();
+        let shared = self.lfo.phase_at(t);
         self.allocator.voices().map(|v| v.state(t, shared)).collect()
     }
 
     /// Writes voice states into `out` without allocating; returns how many were written.
     pub fn write_voice_states(&self, out: &mut [VoiceState]) -> usize {
         let t = self.current_time().0;
-        let shared = self.lfo.phase();
+        let shared = self.lfo.phase_at(t);
         let mut n = 0;
         for (slot, v) in out.iter_mut().zip(self.allocator.voices()) {
             *slot = v.state(t, shared);
@@ -299,14 +297,14 @@ impl Engine {
     /// 0 to 1 phase of the LFO for display: the newest voice's own LFO, else the shared one.
     pub fn lfo_phase(&self) -> f64 {
         match self.allocator.voices().last() {
-            Some(v) if v.uses_own_lfo() => v.own_lfo_phase(),
-            _ => self.lfo.phase(),
+            Some(v) if v.uses_own_lfo() => v.own_lfo_phase(self.current_time().0),
+            _ => self.lfo.phase_at(self.current_time().0),
         }
     }
 
     // ── applying commands ───────────────────────────────────────────────────────────────────
 
-    fn apply(&mut self, cmd: EngineCommand, t: f64) {
+    fn apply(&mut self, cmd: EngineCommand, t: f64, hub: &mut ReverbHub) {
         let time = Seconds(t);
         match cmd.kind {
             CommandKind::NoteOn { pitch, velocity, .. } => {
@@ -317,11 +315,11 @@ impl Engine {
             CommandKind::AllNotesOff { .. } => self.allocator.all_notes_off(time),
             CommandKind::SetParam { id, value, .. } => {
                 if self.params.set(id, value).is_ok() {
-                    self.route(id, t);
+                    self.route(id, t, hub);
                 }
             }
             CommandKind::LoadPatch { params, .. } => {
-                self.apply_patch(&params, t);
+                self.apply_patch(&params, t, hub);
                 if self.retired.len() < self.retired.capacity() {
                     self.retired.push(params);
                 } else {
@@ -332,12 +330,10 @@ impl Engine {
             CommandKind::SetTempo { bpm } => {
                 self.bpm = bpm;
                 self.apply_lfo(t);
-                // TEMP until R2.5 merged: retune the synced delay here.
+                self.effects.set_tempo(bpm);
             }
             CommandKind::SetTrackGain { gain, .. } => {
-                let g = &mut self.track_gain;
-                g.set_value(g.value_at(t));
-                g.set_target_at_time(f64::from(gain.max(0.0)), t, TRACK_GAIN_TAU);
+                self.effects.set_track_gain(f64::from(gain.max(0.0)), false);
             }
             CommandKind::AddTrack { .. }
             | CommandKind::RemoveTrack { .. }
@@ -348,7 +344,7 @@ impl Engine {
 
     /// Applies only the parameters that differ. Voicing goes first: a mode change silences held
     /// notes, which must happen before the new values land.
-    fn apply_patch(&mut self, next: &PatchParams, t: f64) {
+    fn apply_patch(&mut self, next: &PatchParams, t: f64, hub: &mut ReverbHub) {
         for pass_voicing in [true, false] {
             for &id in ParamId::PATCH {
                 if (route_of(id) == Route::Voicing) != pass_voicing {
@@ -356,7 +352,7 @@ impl Engine {
                 }
                 let Some(value) = next.get(id) else { continue };
                 if self.params.get(id) != Some(value) && self.params.set(id, value).is_ok() {
-                    self.route(id, t);
+                    self.route(id, t, hub);
                 }
             }
         }
@@ -364,8 +360,7 @@ impl Engine {
 
     /// Sends the (already stored) value of `id` where it belongs. No `_` arm: a new parameter
     /// does not compile until it is routed here and in [`route_of`].
-    #[allow(clippy::match_same_arms)] // TEMP until R2.5 merged: the Fx arm gets a body
-    fn route(&mut self, id: ParamId, t: f64) {
+    fn route(&mut self, id: ParamId, t: f64, hub: &mut ReverbHub) {
         let p = self.params;
         match id {
             ParamId::OscAWaveform
@@ -435,48 +430,59 @@ impl Engine {
             | ParamId::ReverbOn
             | ParamId::ReverbSize
             | ParamId::ReverbMix => {
-                // TEMP until R2.5 merged: self.effects.set_param(id, &p, t).
+                if let Some(value) = p.get(id) {
+                    self.effects.set_param(id, value, hub, false);
+                }
             }
             ParamId::MasterVolume | ParamId::KbdOctave | ParamId::KbdVelocity => {}
         }
     }
 
-    fn apply_lfo(&mut self, _t: f64) {
-        let rate = lfo_rate_hz(&self.params, self.bpm);
-        let shape = self.params.lfo_shape;
-        self.lfo.set(shape, rate);
+    fn apply_lfo(&mut self, t: f64) {
+        let settings = lfo_settings(&self.params, self.bpm);
+        let l = &mut self.lfo;
+        l.set_shape(settings.shape, t);
+        l.set_rate(settings.rate_hz, t);
+        l.set_depth(settings.depth, t);
+        l.set_destination(settings.destination, t);
         for v in self.allocator.pool_mut() {
-            v.set_lfo(shape, rate);
+            v.set_lfo(settings, t);
         }
     }
 
     // ── rendering ───────────────────────────────────────────────────────────────────────────
 
-    /// Renders frames `[pos, pos + len)` of the current call, with no command inside.
-    fn render_segment(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// Renders one segment (at most [`BLOCK`] frames, no command inside) at the current frame.
+    /// The send goes to `hub`; the caller runs the hub.
+    fn render_segment(&mut self, left: &mut [f32], right: &mut [f32], hub: &mut ReverbHub) {
         let n = left.len();
-        let t0 = self.current_time().0;
+        let start = SampleTime(self.frame);
         let bus = &mut self.bus[..n];
         bus.fill(0.0);
-        self.lfo.render(&mut self.lfo_buf[..n], self.sample_rate);
+        self.modulation.fill(&mut self.lfo, n, start);
         for v in self.allocator.pool_mut() {
             if v.is_active() {
-                v.render(bus, t0, &self.lfo_buf[..n]);
+                v.render(bus, start, &self.modulation);
             }
         }
-        self.track_gain.fill(&mut self.gain_buf[..n], t0, 1.0 / self.sample_rate);
-        // TEMP until R2.5 merged: the effects chain goes between the bus and the track gain.
         for i in 0..n {
-            let s = (f64::from(bus[i]) * VOICE_BUS_GAIN) as f32 * self.gain_buf[i];
+            let s = (f64::from(bus[i]) * VOICE_BUS_GAIN) as f32;
             left[i] = s;
             right[i] = s;
         }
+        self.effects.process(left, right, hub);
         self.frame += n as u64;
     }
-}
 
-impl ProcessStereo for Engine {
-    fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], start: SampleTime) {
+    /// Renders a block whose reverb send goes to a shared `hub` (one per project). The caller
+    /// runs `hub.process_stereo` once every track has rendered.
+    pub fn process_with_hub(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        start: SampleTime,
+        hub: &mut ReverbHub,
+    ) {
         let n = left.len().min(right.len());
         self.frame = start.0;
         let mut pos = 0;
@@ -485,15 +491,37 @@ impl ProcessStereo for Engine {
             while self.queue.last().is_some_and(|c| c.at.0 <= self.frame) {
                 let cmd = self.queue.pop().expect("checked");
                 let t = self.current_time().0;
-                self.apply(cmd, t);
+                self.apply(cmd, t, hub);
             }
             let to_quantum = BLOCK - (self.frame % BLOCK as u64) as usize;
             let to_command = self.queue.last().map_or(usize::MAX, |c| (c.at.0 - self.frame) as usize);
             let len = to_quantum.min(to_command).min(n - pos);
-            self.render_segment(&mut left[pos..pos + len], &mut right[pos..pos + len]);
+            self.render_segment(&mut left[pos..pos + len], &mut right[pos..pos + len], hub);
             pos += len;
         }
         self.allocator.tick(self.current_time());
+    }
+
+    /// Stop the reverb send on `hub` (the engine's `dispose`).
+    pub fn detach(&mut self, hub: &mut ReverbHub) {
+        self.effects.detach(hub);
+    }
+}
+
+impl ProcessStereo for Engine {
+    /// Standalone rendering: the private hub's wet signal returns into this engine's output.
+    fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], start: SampleTime) {
+        let mut hub = self.hub.take().expect("private hub is present between calls");
+        let n = left.len().min(right.len());
+        let mut pos = 0;
+        while pos < n {
+            let len = BLOCK.min(n - pos);
+            let (l, r) = (&mut left[pos..pos + len], &mut right[pos..pos + len]);
+            self.process_with_hub(l, r, SampleTime(start.0 + pos as u64), &mut hub);
+            hub.process_stereo(l, r);
+            pos += len;
+        }
+        self.hub = Some(hub);
     }
 }
 

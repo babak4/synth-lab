@@ -41,7 +41,9 @@ fn engine_processes_commands_and_renders_without_allocating() {
     let mono = Box::new(PatchParams { voice_mode: VoiceMode::Legato, voice_glide: 0.1, ..rich });
     let back = Box::new(PatchParams::default());
 
-    let mut engine = Engine::new(&PatchParams::default(), SR);
+    // Reverb starts on: attaching a convolver allocates (R2.5's ReverbHub builds it on attach), so
+    // the hub must already run the size the commands switch to.
+    let mut engine = Engine::new(&PatchParams { reverb_on: true, ..PatchParams::default() }, SR);
     let mut left = vec![0.0f32; BLOCK];
     let mut right = vec![0.0f32; BLOCK];
     let track = TrackSlot(0);
