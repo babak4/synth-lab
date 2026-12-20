@@ -5,6 +5,7 @@
 
 pub mod allocator;
 pub mod measure;
+pub mod osc;
 pub mod param;
 pub mod process;
 pub mod render;
