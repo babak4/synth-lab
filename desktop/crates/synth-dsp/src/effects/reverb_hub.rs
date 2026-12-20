@@ -97,6 +97,7 @@ impl ReverbHub {
     }
 
     /// Detach a send (no allocation; safe on the audio thread). The convolver rings out its tail.
+    #[allow(clippy::needless_pass_by_value)] // consuming the port makes a double detach impossible
     pub fn detach(&mut self, port: ReverbPort) {
         let tail = ((spec(port.size).rt60 * TAIL_FACTOR + 0.5) * self.sample_rate) as usize;
         let s = &mut self.slots[size_index(port.size)];

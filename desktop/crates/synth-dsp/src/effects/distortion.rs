@@ -69,7 +69,9 @@ fn design_fir() -> [f64; TAPS] {
         *v = sinc * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(beta);
     }
     let sum: f64 = h.iter().sum();
-    h.iter_mut().for_each(|v| *v /= sum);
+    for v in &mut h {
+        *v /= sum;
+    }
     h
 }
 

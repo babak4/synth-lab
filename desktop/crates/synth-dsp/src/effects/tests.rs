@@ -1,6 +1,8 @@
 //! Ports `effects.audio.test.ts`, `reverb-hub.audio.test.ts` and `impulse.test.ts`, plus
 //! convolver tests. Assertions are on rendered samples only.
 
+#![allow(clippy::many_single_char_names, clippy::type_complexity)]
+
 use synth_core::params::{Division, ParamId, ParamType, ParamValue, PatchParams, ReverbSize};
 
 use super::*;
@@ -112,7 +114,7 @@ fn impulse_is_deterministic_decorrelated_finite_unit_energy() {
         e1 += f64::from(y).powi(2);
     }
     assert!((dot / (e0 * e1).sqrt()).abs() < 0.1);
-    assert!(((e0 + e1) / 2.0 - 1.0).abs() < 5e-4);
+    assert!((f64::midpoint(e0, e1) - 1.0).abs() < 5e-4);
 }
 
 #[test]

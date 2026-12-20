@@ -118,7 +118,7 @@ impl StereoDelay {
             let y_r = self.read(&self.buf_r, d);
             let l = f64::from(in_l[i]);
             let r = f64::from(in_r[i]);
-            let mono = (l + r) * 0.5;
+            let mono = f64::midpoint(l, r);
             let pp = self.pp;
             let send_l = self.send * (l * (1.0 - pp) + mono * pp);
             let send_r = self.send * (r * (1.0 - pp));

@@ -74,7 +74,7 @@ impl Mulberry32 {
         self.0 = self.0.wrapping_add(0x6d2b_79f5);
         let s = self.0;
         let mut t = (s ^ (s >> 15)).wrapping_mul(1 | s);
-        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
+        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(0x3d | t)) ^ t;
         f64::from(t ^ (t >> 14)) / 4_294_967_296.0
     }
 }
@@ -119,7 +119,9 @@ pub fn generate_impulse(size: ReverbSize, sample_rate: f64) -> [Vec<f32>; 2] {
     let e: f64 = channels.iter().flatten().map(|&v| f64::from(v) * f64::from(v)).sum();
     let g = 1.0 / (e / 2.0).sqrt();
     for c in &mut channels {
-        c.iter_mut().for_each(|v| *v = (f64::from(*v) * g) as f32);
+        for v in c.iter_mut() {
+            *v = (f64::from(*v) * g) as f32;
+        }
     }
     channels
 }

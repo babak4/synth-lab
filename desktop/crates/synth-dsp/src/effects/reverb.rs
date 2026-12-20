@@ -121,18 +121,18 @@ impl ReverbSend {
         for v in &mut self.send_buf[..n] {
             *v = self.send.next() as f32;
         }
-        if !silent {
+        if silent {
+            for p in [&mut self.active, &mut self.fading].into_iter().flatten() {
+                for _ in 0..n {
+                    p.gain.next();
+                }
+            }
+        } else {
             for p in [&mut self.active, &mut self.fading].into_iter().flatten() {
                 for (g, s) in self.gain_buf[..n].iter_mut().zip(&self.send_buf[..n]) {
                     *g = s * p.gain.next() as f32;
                 }
                 hub.accumulate(&p.port, left, right, &self.gain_buf[..n]);
-            }
-        } else {
-            for p in [&mut self.active, &mut self.fading].into_iter().flatten() {
-                for _ in 0..n {
-                    p.gain.next();
-                }
             }
         }
         if let Some(f) = self.fade_in {
