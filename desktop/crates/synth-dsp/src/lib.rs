@@ -5,6 +5,9 @@
 
 pub mod allocator;
 pub mod measure;
+pub mod metronome;
+pub mod mixer;
 pub mod param;
 pub mod process;
 pub mod render;
+pub mod sequencer;
