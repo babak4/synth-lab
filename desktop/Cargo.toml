@@ -14,6 +14,7 @@ publish = false
 # synth-dsp, synth-audio, synth-state and synth-content follow as later tasks wire them in).
 synth-core = { path = "crates/synth-core" }
 synth-ui = { path = "crates/synth-ui" }
+synth-content = { path = "crates/synth-content" }
 
 # External crates. Versions are pinned here and upgraded together (plan section 10).
 eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
