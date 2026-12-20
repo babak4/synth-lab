@@ -6,8 +6,10 @@
 pub mod allocator;
 pub mod analysis;
 pub mod effects;
+pub mod envelope;
 pub mod filter;
 pub mod fingerprint;
+pub mod lfo;
 pub mod master;
 pub mod measure;
 pub mod metronome;
@@ -15,5 +17,6 @@ pub mod mixer;
 pub mod osc;
 pub mod param;
 pub mod process;
+pub mod rate;
 pub mod render;
 pub mod sequencer;
