@@ -4,3 +4,7 @@
 //! Nothing here allocates, locks, logs or does I/O while rendering.
 
 pub mod allocator;
+pub mod measure;
+pub mod param;
+pub mod process;
+pub mod render;

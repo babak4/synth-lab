@@ -25,6 +25,8 @@ thiserror = "2.0.21"
 anyhow = "1.0.105"
 serde_yaml_ng = "0.10.0"
 proptest = "1.12.0"
+realfft = "3.5.1"
+assert_no_alloc = "1.1.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
