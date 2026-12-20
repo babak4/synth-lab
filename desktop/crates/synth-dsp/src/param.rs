@@ -5,7 +5,7 @@
 //! formulas, so code ported from `src/audio/` keeps its timing. Times are audio-clock seconds.
 //!
 //! Events live in a fixed-capacity array, so scheduling and rendering never allocate. Events that
-//! are fully in the past are folded into the start value by [`SmoothedParam::prune`] (called by
+//! have started are folded into the base curve by [`SmoothedParam::prune`] (called by
 //! [`SmoothedParam::fill`] at the end of every block), which keeps the list short.
 //!
 //! One difference from the spec: a ramp that follows a `setTargetAtTime` starts from the target
@@ -42,15 +42,15 @@ impl Automation {
 /// An automatable value, evaluated per sample.
 #[derive(Debug, Clone)]
 pub struct SmoothedParam {
-    /// Value before the first event.
-    start: f64,
+    /// The curve before the first pending event: what the already-applied events left.
+    base: Base,
     events: [Automation; MAX_EVENTS],
     len: usize,
 }
 
 impl SmoothedParam {
     pub fn new(value: f64) -> Self {
-        Self { start: value, events: [Automation::Set { time: 0.0, value }; MAX_EVENTS], len: 0 }
+        Self { base: Base::hold(value), events: [Automation::Set { time: 0.0, value }; MAX_EVENTS], len: 0 }
     }
 
     /// Pending events, oldest first.
@@ -60,7 +60,7 @@ impl SmoothedParam {
 
     /// Drop every event and hold `value` (the `AudioParam.value` setter).
     pub fn set_value(&mut self, value: f64) {
-        self.start = value;
+        self.base = Base::hold(value);
         self.len = 0;
     }
 
@@ -107,9 +107,7 @@ impl SmoothedParam {
     /// The parameter's value at audio time `t`.
     pub fn value_at(&self, t: f64) -> f64 {
         // The curve so far: last settled (time, value), and an active target curve if any.
-        let mut prev_time = 0.0;
-        let mut prev_value = self.start;
-        let mut target: Option<(f64, f64, f64, f64)> = None; // (start time, start value, target, tau)
+        let Base { mut prev_time, mut prev_value, mut target } = self.base;
         for ev in self.events() {
             match *ev {
                 Automation::Set { time, value } => {
@@ -163,36 +161,49 @@ impl SmoothedParam {
         }
     }
 
-    /// Fold events that ended before `t` into the start value. A trailing target curve stays.
+    /// Apply every event that has started by `t` to the base curve and drop it. Values at or
+    /// after `t` are unchanged; earlier ones are no longer available.
     pub fn prune(&mut self, t: f64) {
-        let mut keep_from = 0;
-        for i in 0..self.len {
-            let ev = self.events[i];
-            let next_time = if i + 1 < self.len { self.events[i + 1].time() } else { f64::INFINITY };
-            // An event is settled once the next one has started (ramps need their predecessor's
-            // end point, so keep the event right before a pending ramp).
-            if next_time <= t && !matches!(ev, Automation::Target { .. }) {
-                keep_from = i + 1;
-            } else {
-                break;
-            }
+        let mut n = 0;
+        while n < self.len && self.events[n].time() <= t {
+            n += 1;
         }
-        if keep_from == 0 {
+        if n == 0 {
             return;
         }
-        let settled_time = self.events[keep_from - 1].time();
-        self.start = self.value_at(settled_time);
-        // The settled value becomes a Set at its time so a following ramp starts from it.
-        self.events[keep_from - 1] = Automation::Set { time: settled_time, value: self.start };
-        let first = keep_from - 1;
-        self.events.copy_within(first..self.len, 0);
-        self.len -= first;
+        let Base { mut prev_time, mut prev_value, mut target } = self.base;
+        for ev in &self.events[..n] {
+            match *ev {
+                Automation::Set { time, value }
+                | Automation::Linear { time, value }
+                | Automation::Exponential { time, value } => {
+                    prev_time = time;
+                    prev_value = value;
+                    target = None;
+                }
+                Automation::Target { time, target: to, tau } => {
+                    let from = target.map_or(prev_value, |tg| target_value(tg, time));
+                    prev_time = time;
+                    prev_value = from;
+                    target = Some((time, from, to, tau));
+                }
+            }
+        }
+        self.base = Base { prev_time, prev_value, target };
+        self.events.copy_within(n..self.len, 0);
+        self.len -= n;
     }
 
     /// Write the value for each sample `t0 + i * dt` into `out`, then prune.
     pub fn fill(&mut self, out: &mut [f32], t0: f64, dt: f64) {
         if self.len == 0 {
-            out.fill(self.start as f32);
+            if self.base.target.is_none() {
+                out.fill(self.base.prev_value as f32);
+                return;
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = self.value_at(t0 + i as f64 * dt) as f32;
+            }
             return;
         }
         for (i, o) in out.iter_mut().enumerate() {
@@ -203,7 +214,23 @@ impl SmoothedParam {
 
     /// True when the value cannot change after `t` (no pending events, or all settled).
     pub fn is_constant_after(&self, t: f64) -> bool {
-        self.events().iter().all(|e| e.time() <= t && !matches!(e, Automation::Target { .. }))
+        self.base.target.is_none()
+            && self.events().iter().all(|e| e.time() <= t && !matches!(e, Automation::Target { .. }))
+    }
+}
+
+/// The state of the curve after the events applied so far.
+#[derive(Debug, Clone, Copy)]
+struct Base {
+    prev_time: f64,
+    prev_value: f64,
+    /// An active target curve: (start time, start value, target, tau).
+    target: Option<(f64, f64, f64, f64)>,
+}
+
+impl Base {
+    fn hold(value: f64) -> Self {
+        Self { prev_time: 0.0, prev_value: value, target: None }
     }
 }
 
@@ -278,11 +305,24 @@ mod tests {
         p.set_target_at_time(0.0, 0.6, 0.1);
         let before: Vec<f64> = (0..100).map(|i| p.value_at(0.55 + f64::from(i) * 0.01)).collect();
         p.prune(0.55);
-        assert_eq!(p.events().len(), 3);
+        assert_eq!(p.events().len(), 1);
         let after: Vec<f64> = (0..100).map(|i| p.value_at(0.55 + f64::from(i) * 0.01)).collect();
         for (a, b) in before.iter().zip(&after) {
             assert!((a - b).abs() < 1e-9, "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn repeated_targets_never_fill_the_event_list() {
+        let mut p = SmoothedParam::new(0.0);
+        let mut out = [0.0f32; 128];
+        for i in 0..1000u32 {
+            let t0 = f64::from(i) * 128.0 / 48000.0;
+            p.set_target_at_time(f64::from(i % 2), t0, 0.005);
+            p.fill(&mut out, t0, 1.0 / 48000.0);
+        }
+        assert_eq!(p.events(), []);
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 
     #[test]

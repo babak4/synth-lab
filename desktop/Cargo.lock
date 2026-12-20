@@ -2984,6 +2984,8 @@ dependencies = [
  "assert_no_alloc",
  "proptest",
  "realfft",
+ "serde",
+ "serde_json",
  "synth-core",
 ]
 
