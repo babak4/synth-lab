@@ -7,18 +7,22 @@
 //!   against the registry and the factory presets, as `npm run content` does (plan R1.8). Warnings
 //!   are printed; any error fails.
 //!
-//! A later task adds `golden-update` (R2.1) here.
+//! - `render-presets`: renders every factory preset and "Try this" patch to a WAV file in
+//!   `target/preset-renders/` for A/B listening against the JS app (plan milestone M1).
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+mod render;
+
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
   check           fmt, clippy -D warnings, tests, check-content, cargo deny
-  check-content   validate content/help/ (help entries, glossary, \"Try this\" patches)";
+  check-content   validate content/help/ (help entries, glossary, \"Try this\" patches)
+  render-presets  render factory presets and \"Try this\" patches to WAV in target/preset-renders/";
 
 fn main() -> ExitCode {
     match env::args().nth(1).as_deref() {
@@ -28,6 +32,19 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
+            }
+        }
+        Some("render-presets") => {
+            let out = workspace_root().join("target/preset-renders");
+            match render::render_presets(&repo_root(), &out) {
+                Ok(n) => {
+                    eprintln!("wrote {n} WAV files to {}", out.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("xtask: render-presets: {e}");
+                    ExitCode::FAILURE
+                }
             }
         }
         _ => {

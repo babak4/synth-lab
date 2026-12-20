@@ -75,11 +75,12 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 ### The Rust desktop port
 
-A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phases R0 (workspace, parameter registry and contracts) and R1 (the pure core: undo history, sequencer plan, piano-roll geometry and editing, project files, visualisation maths, voice allocator and the help content validator) are in place; the app itself opens an empty window for now. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
+A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phases R0 (workspace, parameter registry and contracts), R1 (the pure core: undo history, sequencer plan, piano-roll geometry and editing, project files, visualisation maths, voice allocator and the help content validator) and R2 (the DSP engine, rendered offline: oscillators, filter, envelopes, LFO, effects, master chain, voices and engine, mixer, sequencer and metronome) are in place; the app itself opens an empty window for now. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
 
 ```bash
 make desktop        # build and open the desktop app [cd desktop && cargo run -p synth-app]
 make desktop-check  # rustfmt, clippy, tests, help content check and cargo deny (what CI runs) [cd desktop && cargo xtask check]
+cd desktop && cargo xtask render-presets  # WAV of every factory preset and "Try this" patch, in desktop/target/preset-renders/
 ```
 
 ## Technology
@@ -117,7 +118,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 **Next**
 
-- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 and R1 done, phase R2 (DSP engine) next
+- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 to R2 done, phase R3 (real-time audio host) next
 - [ ] Composition tool: recording from the keyboard (with quantise) and a velocity lane
 - [ ] Help content for typed values, the tabbed layout and the composition tool
 - [ ] Accessibility pass, performance profiling on target hardware (including an M1 MacBook Air), cross-browser test suite
