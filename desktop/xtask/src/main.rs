@@ -1,22 +1,45 @@
 //! `cargo xtask <task>`: project tasks that need more than one cargo command.
 //!
 //! - `check`: what CI runs and what "done" means for every task (plan 4.2): rustfmt, clippy with
-//!   warnings as errors, the workspace tests, and `cargo deny` when it is installed.
-//!   Later tasks add `check-content` (R1.8) and `golden-update` (R2.1) here.
+//!   warnings as errors, the workspace tests, the help content check, and `cargo deny` when it is
+//!   installed.
+//! - `check-content`: validates `content/help/` at the repository root (shared with the JS app)
+//!   against the registry and the factory presets, as `npm run content` does (plan R1.8). Warnings
+//!   are printed; any error fails.
+//!
+//! A later task adds `golden-update` (R2.1) here.
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+const USAGE: &str = "usage: cargo xtask <task>
+
+tasks:
+  check           fmt, clippy -D warnings, tests, check-content, cargo deny
+  check-content   validate content/help/ (help entries, glossary, \"Try this\" patches)";
+
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("check") {
-        check()
-    } else {
-        eprintln!(
-            "usage: cargo xtask <task>\n\ntasks:\n  check   fmt, clippy -D warnings, tests, cargo deny"
-        );
-        ExitCode::FAILURE
+    match env::args().nth(1).as_deref() {
+        Some("check") => check(),
+        Some("check-content") => {
+            if check_content() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+/// The repository root, which holds the JS app and the shared `content/help/`.
+fn repo_root() -> PathBuf {
+    workspace_root().parent().expect("desktop/ lives inside the repository").to_path_buf()
 }
 
 /// The workspace root: the parent of this crate's directory.
@@ -55,7 +78,8 @@ fn has_cargo_deny() -> bool {
 fn check() -> ExitCode {
     let mut ok = run("rustfmt", cargo().args(["fmt", "--all", "--", "--check"]))
         && run("clippy", cargo().args(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))
-        && run("tests", cargo().args(["test", "--workspace"]));
+        && run("tests", cargo().args(["test", "--workspace"]))
+        && check_content();
     if ok {
         if has_cargo_deny() {
             ok = run("cargo deny", cargo().args(["deny", "check"]));
@@ -67,4 +91,47 @@ fn check() -> ExitCode {
         }
     }
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Validates `content/help/` and prints warnings, errors and a summary. Returns whether it passed.
+fn check_content() -> bool {
+    eprintln!("==> check-content");
+    let root = repo_root();
+    let help = root.join("content/help");
+    let presets_path = root.join("src/presets/factory-presets.json");
+    let outcome = fs::read_to_string(&presets_path)
+        .map_err(|e| format!("could not read {}: {e}", presets_path.display()))
+        .and_then(|presets| synth_content::check_dir(&help, &presets).map_err(|e| e.to_string()));
+    let outcome = match outcome {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("xtask: check-content: {e}");
+            return false;
+        }
+    };
+    let report = &outcome.report;
+    for w in &report.warnings {
+        eprintln!("warning  {w}");
+    }
+    for e in &outcome.errors {
+        eprintln!("error    {e}");
+    }
+    let sections =
+        report.entries.iter().filter(|e| e.front.kind == synth_content::EntryKind::Section).count();
+    eprintln!(
+        "\nhelp content: {sections} section and {} control entries, {} glossary terms, {} warning(s), {} error(s)",
+        report.entries.len() - sections,
+        report.glossary.len(),
+        report.warnings.len(),
+        outcome.errors.len()
+    );
+    if outcome.errors.is_empty() {
+        true
+    } else {
+        eprintln!(
+            "\n{} content error(s). The build needs an entry for every control and section; see content/help/.",
+            outcome.errors.len()
+        );
+        false
+    }
 }
