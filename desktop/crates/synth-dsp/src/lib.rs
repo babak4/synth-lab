@@ -12,6 +12,7 @@ pub mod master;
 pub mod measure;
 pub mod metronome;
 pub mod mixer;
+pub mod osc;
 pub mod param;
 pub mod process;
 pub mod render;
