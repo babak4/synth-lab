@@ -12,6 +12,7 @@ publish.workspace = true
 # Never synth-dsp or synth-audio: that absence is the layer rule (plan 3.1).
 egui.workspace = true
 synth-core.workspace = true
+synth-state.workspace = true
 
 [dev-dependencies]
 # Tests run without eframe, which is what bundles the fonts in the app.

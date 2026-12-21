@@ -75,7 +75,7 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 ### The Rust desktop port
 
-A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phases R0 (workspace, parameter registry and contracts), R1 (the pure core: undo history, sequencer plan, piano-roll geometry and editing, project files, visualisation maths, voice allocator and the help content validator), R2 (the DSP engine, rendered offline: oscillators, filter, envelopes, LFO, effects, master chain, voices and engine, mixer, sequencer and metronome), R3 (the real-time audio host on CoreAudio through cpal, with lock-free queues to the audio thread, plus a live benchmark) and R4 (the UI shell with tabs, menus and pinned output and keyboard zones, the control kit, and the app state stores) are in place; the app opens the shell with placeholder panels for now. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
+A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phases R0 (workspace, parameter registry and contracts), R1 (the pure core: undo history, sequencer plan, piano-roll geometry and editing, project files, visualisation maths, voice allocator and the help content validator), R2 (the DSP engine, rendered offline: oscillators, filter, envelopes, LFO, effects, master chain, voices and engine, mixer, sequencer and metronome), R3 (the real-time audio host on CoreAudio through cpal, with lock-free queues to the audio thread, plus a live benchmark), R4 (the UI shell with tabs, menus and pinned output and keyboard zones, the control kit, and the app state stores) and R5 (the synth panel, the oscilloscope, spectrum and level meter, the envelope, filter and LFO plots, presets, the laptop and on-screen keyboards, and the wiring that plays them) are in place. The composer and the help drawer are still placeholders. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
 
 ```bash
 make desktop        # build and open the desktop app [cd desktop && cargo run -p synth-app]
@@ -120,7 +120,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 **Next**
 
-- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 to R4 done, phase R5 (the synth panel, visualisers, presets and keyboard) next
+- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 to R5 done (milestone M2 still needs a listening check on a Mac), phase R6 (the help and teaching layer) next
 - [ ] Composition tool: recording from the keyboard (with quantise) and a velocity lane
 - [ ] Help content for typed values, the tabbed layout and the composition tool
 - [ ] Accessibility pass, performance profiling on target hardware (including an M1 MacBook Air), cross-browser test suite

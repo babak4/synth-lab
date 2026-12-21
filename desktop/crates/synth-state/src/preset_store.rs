@@ -172,6 +172,39 @@ impl PresetStore {
         self.bump();
     }
 
+    /// Renames a user preset (factory presets cannot be renamed) to a free name, and keeps its id.
+    /// When it is the current preset, the patch store's patch takes the new name too, edits kept.
+    /// False (with a message for a bad name or an unwritable folder) when nothing changed.
+    pub fn rename(&mut self, id: &str, name: &str, patch: &mut PatchStore) -> bool {
+        let Some(index) = self.user.iter().position(|p| p.id == id) else { return false };
+        let trimmed = truncate_utf16(name.trim(), PRESET_NAME_MAX);
+        if trimmed.is_empty() {
+            self.fail::<()>("Give the preset a name.");
+            return false;
+        }
+        if self.user[index].name == trimmed {
+            return false;
+        }
+        let name = self.unique_name(&trimmed);
+        let mut renamed = self.user[index].clone();
+        renamed.name.clone_from(&name);
+        renamed.patch.name.clone_from(&name);
+        if self.persist(&renamed).is_err() {
+            self.fail::<()>("Could not rename: the presets folder cannot be written.");
+            return false;
+        }
+        self.user.remove(index);
+        self.add_user(renamed);
+        if self.current_id.as_deref() == Some(id) {
+            let mut current = patch.patch().clone();
+            current.name.clone_from(&name);
+            patch.replace(current);
+        }
+        self.message = Some(Message::info(format!("Renamed to \u{201c}{name}\u{201d}.")));
+        self.bump();
+        true
+    }
+
     /// A preset as pretty-printed JSON, for Export.
     pub fn export_json(&self, id: &str) -> Option<String> {
         self.find(id).map(|p| serde_json::to_string_pretty(p).expect("presets serialise"))
@@ -412,6 +445,35 @@ mod tests {
         assert_eq!(store.user(), []);
         assert_eq!(store.current_id(), None);
         assert_eq!(files(&d.path().join("presets")), [] as [String; 0]);
+    }
+
+    #[test]
+    fn renames_a_user_preset_in_place_keeping_its_id_and_edits() {
+        let (mut store, mut patch, d) = setup();
+        let p = store.save_as("Temp", &mut patch).unwrap();
+        patch.set_param(ParamId::FilterCutoff, ParamValue::Number(321.0)).unwrap();
+        assert!(store.rename(&p.id, "  Organ ", &mut patch));
+        assert_eq!(store.user()[0].id, p.id);
+        assert_eq!(store.user()[0].name, "Organ (2)", "a factory preset already has that name");
+        assert_eq!(patch.patch().name, "Organ (2)");
+        assert_eq!(patch.patch().params.filter_cutoff, 321.0, "edits are kept");
+        assert_eq!(store.message().unwrap().kind, MessageKind::Info);
+        let mut again = PresetStore::new(d.path().join("presets"));
+        again.init();
+        assert_eq!(again.user()[0].name, "Organ (2)");
+        assert_eq!(files(&d.path().join("presets")), [format!("{}.json", p.id)]);
+    }
+
+    #[test]
+    fn rename_refuses_factory_presets_and_empty_names() {
+        let (mut store, mut patch, _d) = setup();
+        assert!(!store.rename("init", "Mine", &mut patch));
+        assert_eq!(store.factory()[0].name, "Init");
+        let p = store.save_as("Temp", &mut patch).unwrap();
+        assert!(!store.rename(&p.id, "   ", &mut patch));
+        assert_eq!(store.message().unwrap().kind, MessageKind::Error);
+        assert_eq!(store.user()[0].name, "Temp");
+        assert!(!store.rename(&p.id, "Temp", &mut patch), "same name is a no-op");
     }
 
     #[test]

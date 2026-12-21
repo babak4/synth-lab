@@ -19,6 +19,11 @@ synth-state.workspace = true
 synth-audio.workspace = true
 eframe.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
 
 [lints]
 workspace = true
