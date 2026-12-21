@@ -20,10 +20,10 @@ use std::rc::Rc;
 
 use eframe::egui::{self, Key, Modifiers, Ui};
 use synth_audio::{Controller, Host};
+use synth_content::HelpContent;
 use synth_core::contracts::{AppEvent, AudioHost, EventBus, SynthEngine, VoiceState};
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
-use synth_content::HelpContent;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
     AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, PresetStore, TabStore, TryThisStore,
@@ -184,7 +184,7 @@ impl SynthLabApp {
                 };
                 let changes = t.changes();
                 let note = t.note;
-                self.try_this.set_up(&entry_id, index, &changes, note, &mut self.editor.patch, &track, now);
+                self.try_this.set_up((&entry_id, index), &changes, note, &mut self.editor.patch, &track, now);
                 return note.is_some();
             }
             HelpAction::TryToggle => {

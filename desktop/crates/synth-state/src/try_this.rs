@@ -73,11 +73,10 @@ impl TryThisStore {
         self.revision
     }
 
-    /// Applies an experiment to the patch of track `track_id` and plays its note.
+    /// Applies experiment `(entry id, index)` to the patch of track `track_id` and plays its note.
     pub fn set_up(
         &mut self,
-        entry_id: &str,
-        index: usize,
+        (entry_id, index): (&str, usize),
         changes: &[(ParamId, ParamValue)],
         note: Option<u8>,
         patch: &mut PatchStore,
@@ -231,7 +230,7 @@ mod tests {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
         patch.set_param(ParamId::OscAWaveform, Enum("square")).unwrap();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
         assert_eq!(get(&patch, ParamId::FilterCutoff), Some(Number(500.0)));
         assert_eq!(get(&patch, ParamId::LfoSync), Some(Bool(true)));
         assert_eq!(get(&patch, ParamId::OscAWaveform), Some(Enum("square")));
@@ -244,7 +243,7 @@ mod tests {
     fn ends_the_demo_note_by_itself_and_never_leaves_a_note_stuck() {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
         s.tick(at(1.0));
         assert_eq!(log(&mut s), ["on 60 Audition"]);
         s.tick(DEMO_NOTE_SECONDS);
@@ -260,8 +259,8 @@ mod tests {
     fn an_experiment_with_no_note_changes_the_sound_silently() {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
-        s.set_up("x", 0, &exp(), None, &mut patch, TRACK, at(0.0));
-        assert!(log(&mut s).is_empty());
+        s.set_up(("x", 0), &exp(), None, &mut patch, TRACK, at(0.0));
+        assert_eq!(log(&mut s), Vec::<String>::new());
         assert_eq!(get(&patch, ParamId::FilterCutoff), Some(Number(500.0)));
     }
 
@@ -269,7 +268,7 @@ mod tests {
     fn ab_toggles_between_before_and_after_replaying_the_note_each_time() {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
         s.toggle(&mut patch, at(0.1));
         assert_eq!(get(&patch, ParamId::FilterCutoff), Some(Number(8000.0)));
         assert_eq!(s.showing(), AbSide::A);
@@ -288,7 +287,7 @@ mod tests {
     fn keeps_edits_made_on_one_side_when_switching_away_and_back() {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
         patch.set_param(ParamId::FilterCutoff, Number(777.0)).unwrap();
         s.toggle(&mut patch, at(0.0));
         s.toggle(&mut patch, at(0.0));
@@ -300,7 +299,7 @@ mod tests {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
         s.toggle(&mut patch, at(0.0));
-        assert!(log(&mut s).is_empty());
+        assert_eq!(log(&mut s), Vec::<String>::new());
         assert_eq!(patch.revision(), 0);
     }
 
@@ -310,14 +309,14 @@ mod tests {
         let mut s = TryThisStore::new();
         patch.set_param(ParamId::MixOscB, Number(0.3)).unwrap();
         let before = patch.patch().clone();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
         s.undo(&mut patch, at(0.5));
         assert_eq!(patch.patch(), &before);
         assert_eq!(s.active(), None);
         // and stops the demo note that was still sounding
         assert_eq!(log(&mut s).last().map(String::as_str), Some("off 60"));
         s.tick(at(10.0));
-        assert!(log(&mut s).is_empty());
+        assert_eq!(log(&mut s), Vec::<String>::new());
     }
 
     #[test]
@@ -325,8 +324,15 @@ mod tests {
         let mut patch = PatchStore::default();
         let mut s = TryThisStore::new();
         let before = patch.patch().clone();
-        s.set_up("filter", 0, &exp(), Some(60), &mut patch, TRACK, at(0.0));
-        s.set_up("filter", 1, &[(ParamId::FilterCutoff, Number(100.0))], Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut patch, TRACK, at(0.0));
+        s.set_up(
+            ("filter", 1),
+            &[(ParamId::FilterCutoff, Number(100.0))],
+            Some(60),
+            &mut patch,
+            TRACK,
+            at(0.0),
+        );
         assert_eq!(get(&patch, ParamId::LfoSync), Some(Bool(false))); // the first demo's change is gone
         s.undo(&mut patch, at(0.0));
         assert_eq!(patch.patch(), &before);
@@ -337,7 +343,7 @@ mod tests {
         let mut editor = Editor::default();
         let mut s = TryThisStore::new();
         let a = editor.project.selected_track_id().to_owned();
-        s.set_up("filter", 0, &exp(), Some(60), &mut editor.patch, &a, at(0.0));
+        s.set_up(("filter", 0), &exp(), Some(60), &mut editor.patch, &a, at(0.0));
         editor.sync();
         s.sync(editor.project.selected_track_id(), at(0.0));
         assert!(s.active().is_some(), "staying on the track keeps the experiment");

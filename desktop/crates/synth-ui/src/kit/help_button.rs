@@ -27,7 +27,7 @@ pub fn note_focused_help(ui: &Ui, response: &Response, help_id: &'static str) {
 /// The help id of the focused control, if the focused widget recorded one.
 pub fn focused_help_id(ctx: &Context) -> Option<&'static str> {
     let (widget, help_id) = ctx.data(|d| d.get_temp::<(Id, &'static str)>(focused_id()))?;
-    (ctx.memory(|m| m.focused()) == Some(widget)).then_some(help_id)
+    (ctx.memory(egui::Memory::focused) == Some(widget)).then_some(help_id)
 }
 
 /// The help id of the last help button clicked since the previous call, if any.

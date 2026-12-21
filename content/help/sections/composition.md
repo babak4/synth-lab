@@ -20,7 +20,7 @@ The composition tool is a small multi-track sequencer. Each track has its own sy
 
 ## What you'll hear
 
-Pick a track and its sound loads into the synth panel, so you can change a bass line's sound while it plays. Click an empty cell to add a note, drag to make it longer, and drag a note to move it. Snap keeps notes on the beat; hold Alt to place a note between snap lines. The velocity lane sets how hard each note is played.
+Pick a track and its sound loads into the synth panel, so you can change a bass line's sound while it plays. Click an empty cell to add a note, drag to make it longer, and drag a note to move it. Snap keeps notes on the beat; hold Alt (Option on a Mac) to place a note between snap lines. The velocity lane sets how hard each note is played.
 
 ## Try this
 

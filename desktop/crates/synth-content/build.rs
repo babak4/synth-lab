@@ -18,7 +18,9 @@ fn main() {
         let mut names: Vec<String> =
             entries.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
-        for name in names.into_iter().filter(|n| n.ends_with(".md")) {
+        for name in
+            names.into_iter().filter(|n| std::path::Path::new(n).extension().is_some_and(|e| e == "md"))
+        {
             let path = full.join(&name);
             println!("cargo:rerun-if-changed={}", path.display());
             files.push((format!("{dir}/{name}"), path));
@@ -32,8 +34,12 @@ fn main() {
     let glossary = help.join("glossary.yml");
     println!("cargo:rerun-if-changed={}", glossary.display());
     if glossary.is_file() {
-        writeln!(out, "pub(crate) static GLOSSARY: Option<&str> = Some(include_str!({:?}));", glossary.display().to_string())
-            .unwrap();
+        writeln!(
+            out,
+            "pub(crate) static GLOSSARY: Option<&str> = Some(include_str!({:?}));",
+            glossary.display().to_string()
+        )
+        .unwrap();
     } else {
         out.push_str("pub(crate) static GLOSSARY: Option<&str> = None;\n");
     }

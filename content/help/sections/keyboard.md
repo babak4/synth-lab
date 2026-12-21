@@ -20,7 +20,7 @@ Your computer keyboard becomes a piano. The bottom two rows (Z to the slash key,
 
 ## What you'll hear
 
-The keys play the notes in the picture of the piano below. Each key is read by its position, so the layout works the same on QWERTY, AZERTY and QWERTZ keyboards. The left and right arrows change octave, and the up and down arrows change [velocity](term:velocity). Hold Shift as a sustain pedal. Press Escape to stop everything.
+The keys play the notes in the picture of the piano below. Each key is read by its position, so the layout works the same on QWERTY, AZERTY and QWERTZ keyboards. The left and right arrows change octave, and the up and down arrows change [velocity](term:velocity). Hold Shift as a sustain pedal. Press Escape to stop everything. While the help drawer is open, the first Escape closes it.
 
 ## Try this
 

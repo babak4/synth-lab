@@ -105,8 +105,7 @@ pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<Stri
                     let key = &href["term:".len()..];
                     match glossary.get(key) {
                         Some(term) => {
-                            let response =
-                                ui.add(egui::Label::new(text.underline()).sense(Sense::click()));
+                            let response = ui.add(egui::Label::new(text.underline()).sense(Sense::click()));
                             let tip = format!("{}. {}", term.term, term.definition);
                             response.widget_info(|| {
                                 let mut info = WidgetInfo::labeled(Role::Button, true, &run.text);
@@ -147,7 +146,12 @@ impl AfterSection for () {
 }
 
 /// Draws parsed blocks; returns the entry a clicked link asks to open.
-pub fn blocks(ui: &mut Ui, blocks: &[Block], glossary: &Glossary, after: &mut dyn AfterSection) -> Option<String> {
+pub fn blocks(
+    ui: &mut Ui,
+    blocks: &[Block],
+    glossary: &Glossary,
+    after: &mut dyn AfterSection,
+) -> Option<String> {
     let mut open = None;
     let mut current_h2 = String::new();
     for block in blocks {

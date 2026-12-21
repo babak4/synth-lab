@@ -29,8 +29,12 @@ fn harness(open: &str) -> Harness<'static, State> {
     };
     let mut h = Harness::builder().with_size(egui::vec2(380.0, 2400.0)).build_ui_state(
         |ui, s: &mut State| {
-            let model =
-                DrawerModel { content: &s.content, help: &s.help, try_this: &s.try_this, presets: &s.presets };
+            let model = DrawerModel {
+                content: &s.content,
+                help: &s.help,
+                try_this: &s.try_this,
+                presets: &s.presets,
+            };
             let actions = drawer(ui, &model);
             s.actions.extend(actions.into_iter().filter(|a| !matches!(a, HelpAction::SaveScroll(..))));
         },
@@ -47,7 +51,10 @@ fn the_index_lists_sections_and_controls_and_opens_them() {
     h.get_by_label("Filter").click();
     h.get_by_label("Filter cutoff").click();
     h.run();
-    assert_eq!(h.state().actions, [HelpAction::Open("filter".into()), HelpAction::Open("filter-cutoff".into())]);
+    assert_eq!(
+        h.state().actions,
+        [HelpAction::Open("filter".into()), HelpAction::Open("filter-cutoff".into())]
+    );
 }
 
 #[test]
@@ -81,7 +88,14 @@ fn an_active_experiment_offers_ab_play_and_undo() {
         let s = h.state_mut();
         let mut patch = synth_state::PatchStore::default();
         let changes = s.content.entry("filter").unwrap().front.try_this[0].changes();
-        s.try_this.set_up("filter", 0, &changes, Some(45), &mut patch, "t1", synth_core::contracts::Seconds(0.0));
+        s.try_this.set_up(
+            ("filter", 0),
+            &changes,
+            Some(45),
+            &mut patch,
+            "t1",
+            synth_core::contracts::Seconds(0.0),
+        );
     }
     h.run();
     h.get_by_label("A/B: now hearing the experiment (B)").click();
@@ -108,7 +122,11 @@ fn a_control_entry_lists_related_entries() {
     h.get_by_label("Related");
     h.get_by_label("Filter resonance").click();
     h.run();
-    assert!(h.state().actions.contains(&HelpAction::Open("filter-resonance".into())), "{:?}", h.state().actions);
+    assert!(
+        h.state().actions.contains(&HelpAction::Open("filter-resonance".into())),
+        "{:?}",
+        h.state().actions
+    );
 }
 
 #[test]

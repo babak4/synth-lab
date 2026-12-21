@@ -3133,6 +3133,7 @@ dependencies = [
  "serde",
  "serde_json",
  "synth-audio",
+ "synth-content",
  "synth-core",
  "synth-state",
  "synth-ui",
@@ -3195,6 +3196,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_kittest",
+ "synth-content",
  "synth-core",
  "synth-state",
 ]

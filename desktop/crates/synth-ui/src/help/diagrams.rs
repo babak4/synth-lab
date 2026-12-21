@@ -78,7 +78,12 @@ fn clock(ui: &Ui, held: f64) -> f64 {
 
 /// A figure: the canvas with its accessible label, then the caption. `paint` gets the painter and a
 /// function mapping diagram units (0..W, 0..H) to screen points.
-fn figure(ui: &mut Ui, label: &str, caption: &str, paint: impl FnOnce(&egui::Painter, &dyn Fn(f32, f32) -> Pos2)) {
+fn figure(
+    ui: &mut Ui,
+    label: &str,
+    caption: &str,
+    paint: impl FnOnce(&egui::Painter, &dyn Fn(f32, f32) -> Pos2),
+) {
     let width = ui.available_width().clamp(120.0, W * 1.2);
     let size = vec2(width, width * H / W);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -151,7 +156,11 @@ fn harmonics(ui: &mut Ui, sweep: bool) {
             let gain = if sweep { low_pass_gain(i as f64 + 1.0, cutoff) } else { 1.0 };
             let h = (a * gain) as f32 * (H - 26.0);
             let x = 10.0 + i as f32 * bw + 2.0;
-            painter.rect_filled(Rect::from_min_max(at(x, H - 14.0 - h), at(x + bw - 4.0, H - 14.0)), 1.0, p.accent);
+            painter.rect_filled(
+                Rect::from_min_max(at(x, H - 14.0 - h), at(x + bw - 4.0, H - 14.0)),
+                1.0,
+                p.accent,
+            );
         }
         if sweep {
             let x = 10.0 + (cutoff as f32 - 0.5) * bw;
@@ -231,7 +240,7 @@ fn lfo_target(ui: &mut Ui) {
         |painter, at| {
             axis_label(painter, at(100.0, 14.0), "LFO", p.text_muted);
             let curve = (0..=100).map(|i| {
-                let x = i as f64 / 100.0;
+                let x = f64::from(i) / 100.0;
                 at(20.0 + x as f32 * 160.0, 34.0 - lfo_value(LfoShape::Sine, x) as f32 * 22.0)
             });
             painter.add(polyline(curve, Stroke::new(2.0, p.accent)));
@@ -261,12 +270,17 @@ fn beating(ui: &mut Ui) {
                     let y = sign * (PI * beat_hz(F1, F2) * x).cos().abs();
                     at(10.0 + x as f32 * (W - 20.0), H / 2.0 - y as f32 * 40.0)
                 });
-                painter.extend(Shape::dashed_line(&env.collect::<Vec<_>>(), Stroke::new(1.0, p.text_muted), 3.0, 3.0));
+                painter.extend(Shape::dashed_line(
+                    &env.collect::<Vec<_>>(),
+                    Stroke::new(1.0, p.text_muted),
+                    3.0,
+                    3.0,
+                ));
             }
             let sum = (0..=220).map(|i| {
                 let x = f64::from(i) / 220.0;
                 let shift = x + t * 0.05;
-                let y = ((2.0 * PI * F1 * shift).sin() + (2.0 * PI * F2 * shift).sin()) / 2.0;
+                let y = f64::midpoint((2.0 * PI * F1 * shift).sin(), (2.0 * PI * F2 * shift).sin());
                 at(10.0 + x as f32 * (W - 20.0), H / 2.0 - y as f32 * 40.0)
             });
             painter.add(polyline(sum, Stroke::new(1.5, p.accent)));

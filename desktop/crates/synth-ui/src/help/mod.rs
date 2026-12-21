@@ -64,7 +64,8 @@ pub fn drawer(ui: &mut Ui, model: &DrawerModel<'_>) -> Vec<HelpAction> {
     let region = ui.vertical(|ui| {
         header(ui, model.help, current, &mut actions);
         ui.separator();
-        let heading = ui.label(RichText::new(title(model.content, current)).size(theme::font::HEADING).strong());
+        let heading =
+            ui.label(RichText::new(title(model.content, current)).size(theme::font::HEADING).strong());
         heading.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title(model.content, current)));
 
         // Restore the saved position when the entry changes; egui keeps it while the entry stays.
