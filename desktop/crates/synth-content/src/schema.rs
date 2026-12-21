@@ -55,6 +55,27 @@ pub struct TryThis {
     pub note: Option<u8>,
 }
 
+impl TryThis {
+    /// The experiment's changes as registry values. Unknown ids and values of the wrong type are
+    /// left out; the validator reports them.
+    pub fn changes(&self) -> Vec<(synth_core::params::ParamId, synth_core::params::ParamValue)> {
+        use synth_core::contracts::patch::value_from_json;
+        use synth_core::params::ParamId;
+        self.patch
+            .iter()
+            .filter_map(|(id, value)| {
+                let id = ParamId::from_id(id)?;
+                let json = match value {
+                    TryValue::Number(n) => serde_json::json!(n),
+                    TryValue::Text(s) => serde_json::json!(s),
+                    TryValue::Bool(b) => serde_json::json!(b),
+                };
+                value_from_json(id, &json).ok().map(|v| (id, v))
+            })
+            .collect()
+    }
+}
+
 /// The validated front-matter of a help entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrontMatter {

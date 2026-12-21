@@ -23,7 +23,7 @@ mod toggle;
 mod tests;
 
 pub use continuous::{Knob, Slider};
-pub use help_button::{HelpButton, take_help_request};
+pub use help_button::{HelpButton, focused_help_id, note_focused_help, take_help_request};
 pub use param_control::{EnumVariant, ParamControl};
 pub use readout::NumericReadout;
 pub use segmented::Segmented;
