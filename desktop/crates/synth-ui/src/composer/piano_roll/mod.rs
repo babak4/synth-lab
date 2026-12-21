@@ -64,6 +64,8 @@ use crate::theme::{self, FOCUS_RING_WIDTH};
 pub const PREVIEW_SECONDS: f64 = 0.22;
 /// Smallest height of the grid widget (ruler included).
 pub const MIN_HEIGHT: f32 = 200.0;
+/// Height used when the space below is unbounded (inside a vertical scroll area).
+pub const DEFAULT_HEIGHT: f32 = 420.0;
 
 /// Accessible description of the grid (the JS visually hidden help paragraph).
 pub const HELP_TEXT: &str = "Editing: click an empty cell to add a note of the current length, drag to draw a longer one, drag a note to move it, \
@@ -165,7 +167,8 @@ impl PianoRollState {
     }
 }
 
-/// Draws the piano roll for the selected track, filling the space left (at least [`MIN_HEIGHT`]).
+/// Draws the piano roll for the selected track, filling the space left (at least [`MIN_HEIGHT`];
+/// [`DEFAULT_HEIGHT`] when the height is unbounded, as inside a scroll area).
 pub fn piano_roll(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -177,7 +180,9 @@ pub fn piano_roll(
     ui.vertical(|ui| {
         view_toolbar(ui, editor, state);
         edit_toolbar(ui, &mut state.edit);
-        let size = vec2(ui.available_width(), ui.available_height().max(MIN_HEIGHT));
+        let height = ui.available_height();
+        let height = if height.is_finite() { height.max(MIN_HEIGHT) } else { DEFAULT_HEIGHT };
+        let size = vec2(ui.available_width().max(KEY_WIDTH + 40.0), height);
         grid(ui, size, editor, state, model, &mut actions);
         status_line(ui, &state.edit);
     });
