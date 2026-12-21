@@ -7,7 +7,9 @@
 
 use eframe::egui;
 use synth_audio::bench;
-use synth_ui::shell::{self, MenuCommand, Placeholders, ShellAction, ShellModel};
+use synth_state::{AppStore, AudioState, Editor, TabStore};
+use synth_ui::kit;
+use synth_ui::shell::{self, AudioStatus, MenuCommand, Placeholders, ShellAction, ShellModel};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,15 +40,34 @@ fn main() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))
 }
 
+/// The stores the shell reads and writes. Help, presets, the keyboard and audio join as their
+/// phases land (R5, R6).
 #[derive(Debug, Default)]
 struct SynthLabApp {
-    model: ShellModel,
+    tabs: TabStore,
+    app: AppStore,
+    editor: Editor,
+    help_open: bool,
 }
 
 impl eframe::App for SynthLabApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        for action in shell::show(ui, &self.model, &mut Placeholders) {
+        let model = ShellModel {
+            tab: self.tabs.tab(),
+            audio: match self.app.audio() {
+                AudioState::Off => AudioStatus::Off,
+                AudioState::Starting => AudioStatus::Starting,
+                AudioState::On => AudioStatus::On,
+            },
+            help_open: self.help_open,
+            can_undo: self.editor.history.can_undo(),
+            can_redo: self.editor.history.can_redo(),
+        };
+        for action in shell::show(ui, &model, &mut Placeholders) {
             self.apply(ui.ctx(), action);
+        }
+        if kit::take_help_request(ui.ctx()).is_some() {
+            self.help_open = true;
         }
     }
 }
@@ -55,17 +76,22 @@ impl SynthLabApp {
     fn apply(&mut self, ctx: &egui::Context, action: ShellAction) {
         match action {
             ShellAction::SelectTab(tab) | ShellAction::Menu(MenuCommand::ShowTab(tab)) => {
-                self.model.tab = tab;
+                self.tabs.select(tab);
             }
-            ShellAction::Menu(MenuCommand::ToggleHelp | MenuCommand::HelpIndex) => {
-                self.model.help_open ^= true;
+            ShellAction::Menu(MenuCommand::ToggleHelp | MenuCommand::HelpIndex) => self.help_open ^= true,
+            ShellAction::Menu(MenuCommand::Undo) => {
+                self.editor.undo();
+            }
+            ShellAction::Menu(MenuCommand::Redo) => {
+                self.editor.redo();
             }
             ShellAction::Menu(MenuCommand::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             ShellAction::Menu(MenuCommand::ToggleFullScreen) => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
-            // Audio, projects, presets and undo are wired as their stores and features land (R4.3, R5, R7).
+            // Starting audio is the runtime wiring of R5.7; projects, presets and settings come with
+            // R5.4 and R7.
             ShellAction::ToggleAudio | ShellAction::Menu(_) => {}
         }
     }

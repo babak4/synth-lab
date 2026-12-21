@@ -15,6 +15,7 @@ path = "src/main.rs"
 # The composition root ends up depending on every crate; each is added when it is first wired in.
 synth-ui.workspace = true
 synth-core.workspace = true
+synth-state.workspace = true
 synth-audio.workspace = true
 eframe.workspace = true
 anyhow.workspace = true

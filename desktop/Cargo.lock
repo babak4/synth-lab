@@ -3131,6 +3131,7 @@ dependencies = [
  "eframe",
  "synth-audio",
  "synth-core",
+ "synth-state",
  "synth-ui",
 ]
 
@@ -3180,6 +3181,10 @@ dependencies = [
 [[package]]
 name = "synth-state"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "synth-core",
+]
 
 [[package]]
 name = "synth-ui"

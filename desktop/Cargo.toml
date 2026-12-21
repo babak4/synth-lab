@@ -10,12 +10,12 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# Internal crates. Each is listed here when another crate first depends on it (synth-dsp,
-# synth-state follows as later tasks wire them in).
+# Internal crates. Each is listed here when another crate first depends on it.
 synth-content = { path = "crates/synth-content" }
 synth-core = { path = "crates/synth-core" }
 synth-dsp = { path = "crates/synth-dsp" }
 synth-audio = { path = "crates/synth-audio" }
+synth-state = { path = "crates/synth-state" }
 synth-ui = { path = "crates/synth-ui" }
 
 # External crates. Versions are pinned here and upgraded together (plan section 10).
