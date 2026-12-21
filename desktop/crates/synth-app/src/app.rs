@@ -171,6 +171,20 @@ impl SynthLabApp {
         }
     }
 
+    fn shell_model(&self) -> ShellModel {
+        ShellModel {
+            tab: self.tabs.tab(),
+            audio: match self.app.audio() {
+                AudioState::Off => AudioStatus::Off,
+                AudioState::Starting => AudioStatus::Starting,
+                AudioState::On => AudioStatus::On,
+            },
+            help_open: self.help.is_open(),
+            can_undo: self.editor.history.can_undo(),
+            can_redo: self.editor.history.can_redo(),
+        }
+    }
+
     /// Remembers what had focus when help opened, and gives it focus back when help closes.
     fn return_help_focus(&mut self, ctx: &egui::Context, was_open: bool, focused: Option<egui::Id>) {
         match (was_open, self.help.is_open()) {
@@ -366,17 +380,7 @@ impl SynthLabApp {
         let _ = self.preset_menu.handle_dropped_files(&ctx, &mut self.presets, &mut self.editor.patch);
         self.project_menu.handle_dropped_files(&ctx, &mut self.editor.project, &mut self.project_file);
 
-        let model = ShellModel {
-            tab: self.tabs.tab(),
-            audio: match self.app.audio() {
-                AudioState::Off => AudioStatus::Off,
-                AudioState::Starting => AudioStatus::Starting,
-                AudioState::On => AudioStatus::On,
-            },
-            help_open: self.help.is_open(),
-            can_undo: self.editor.history.can_undo(),
-            can_redo: self.editor.history.can_redo(),
-        };
+        let model = self.shell_model();
         let (voices, lfo_phase) = self
             .engines
             .selected_mut()
