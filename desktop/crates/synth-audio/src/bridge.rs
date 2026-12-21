@@ -428,6 +428,11 @@ impl RealTrackMixer {
         Self::default()
     }
 
+    /// Every track's id and engine slot, in mixer order (what the sequencer feed maps ids with).
+    pub fn slots(&self) -> Vec<(String, TrackSlot)> {
+        self.tracks.iter().map(|t| (t.0.clone(), t.1.slot())).collect()
+    }
+
     pub fn engine_mut(&mut self, track_id: &str) -> Option<&mut RealEngine> {
         self.tracks.iter_mut().find(|t| t.0 == track_id).map(|t| &mut t.1)
     }
