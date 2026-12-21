@@ -17,6 +17,7 @@ const CALLBACK: usize = 200;
 /// Callbacks between two `pump`s (about one 60 Hz UI frame).
 const PUMP_EVERY: usize = 4;
 const BAR: u64 = PPQ as u64 * 4;
+const BEAT: u64 = BAR / 4;
 /// `START_LEAD_S` in frames.
 const LEAD: usize = 2400;
 
@@ -124,7 +125,7 @@ fn the_first_note_starts_on_its_frame_and_stop_silences() {
 #[test]
 fn a_start_mid_song_plays_from_there() {
     // A note in bar 2 only: starting at bar 2 plays it after the start lead.
-    let p = project(&[(69, BAR, PPQ as u64)], 4, false);
+    let p = project(&[(69, BAR, BEAT)], 4, false);
     let mut r = rig(&p);
     r.transport.start(Ticks(BAR), false);
     let out = r.run(0.3);
@@ -133,7 +134,7 @@ fn a_start_mid_song_plays_from_there() {
 
 #[test]
 fn seek_jumps_and_releases_what_was_sounding() {
-    let p = project(&[(60, 0, BAR * 2), (72, BAR * 2, PPQ as u64)], 4, false);
+    let p = project(&[(60, 0, BAR * 2), (72, BAR * 2, BEAT)], 4, false);
     let mut r = rig(&p);
     r.transport.start(Ticks(0), false);
     r.run(0.3);
@@ -144,18 +145,18 @@ fn seek_jumps_and_releases_what_was_sounding() {
     assert!(states.iter().all(|v| v.pitch != 60 || !v.held), "the long note was released");
     assert!(states.iter().any(|v| v.pitch == 72 && v.held), "the note at the seek target plays");
     let at = r.transport.position_ticks();
-    assert!(at >= (BAR * 2) as f64 && at < (BAR * 2 + PPQ as u64) as f64, "playhead after seek {at}");
+    assert!(at >= (BAR * 2) as f64 && at < (BAR * 2 + BEAT) as f64, "playhead after seek {at}");
 }
 
 #[test]
 fn count_in_clicks_for_a_bar_then_reports_playing() {
-    let p = project(&[(69, 0, PPQ as u64)], 2, false);
+    let p = project(&[(69, 0, BEAT)], 2, false);
     let mut r = rig(&p);
     r.transport.start(Ticks(0), true);
     let out = r.run(1.0);
     assert_eq!(onset(&out), Some(LEAD + lookahead() + 1), "the first click");
     assert_eq!(r.engine.voice_states().len(), 0, "no notes during the count-in");
-    assert!(r.events().is_empty());
+    assert_eq!(r.events(), vec![]);
     assert_eq!(r.transport.position_ticks(), 0.0, "the playhead waits at the start");
     // One bar at 120 BPM is 2 s; the note lands then.
     r.run(1.2);
@@ -166,7 +167,7 @@ fn count_in_clicks_for_a_bar_then_reports_playing() {
 #[test]
 fn the_song_end_reports_ended_and_a_loop_plays_again() {
     // Without a loop: one bar at 120 BPM ends after 2 s.
-    let p = project(&[(69, 0, PPQ as u64)], 1, false);
+    let p = project(&[(69, 0, BEAT)], 1, false);
     let mut r = rig(&p);
     r.transport.start(Ticks(0), false);
     r.run(2.2);
@@ -174,7 +175,7 @@ fn the_song_end_reports_ended_and_a_loop_plays_again() {
     assert!(!r.transport.playing());
 
     // Looped: the note sounds again on the second pass.
-    let p = project(&[(69, 0, PPQ as u64)], 1, true);
+    let p = project(&[(69, 0, BEAT)], 1, true);
     let mut r = rig(&p);
     r.transport.start(Ticks(0), false);
     let out = r.run(2.5);
@@ -182,13 +183,13 @@ fn the_song_end_reports_ended_and_a_loop_plays_again() {
     assert!(window(0.1, 0.5) > 0.01, "first pass");
     assert!(window(1.0, 2.0) < 1e-4, "gap");
     assert!(window(2.1, 2.5) > 0.01, "second pass");
-    assert!(r.events().is_empty(), "a loop never ends");
+    assert_eq!(r.events(), vec![], "a loop never ends");
     assert!(r.transport.playing());
 }
 
 #[test]
 fn unknown_tracks_and_removed_listeners_are_ignored() {
-    let p = project(&[(69, 0, PPQ as u64)], 1, false);
+    let p = project(&[(69, 0, BEAT)], 1, false);
     let mut r = rig(&p);
     r.transport.update(&p, &[("other".to_owned(), TrackSlot(0))]);
     r.transport.start(Ticks(0), false);
@@ -196,5 +197,5 @@ fn unknown_tracks_and_removed_listeners_are_ignored() {
     assert_eq!(onset(&out), None, "a track without a slot stays silent");
     r.transport.remove_listener(synth_core::contracts::ListenerId(0));
     r.run(2.0);
-    assert!(r.events().is_empty());
+    assert_eq!(r.events(), vec![]);
 }
