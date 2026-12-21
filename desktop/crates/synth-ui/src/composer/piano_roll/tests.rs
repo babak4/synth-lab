@@ -212,3 +212,22 @@ fn five_thousand_notes_draw_only_what_is_visible() {
     // Generous: a debug build on a shared CI machine. The release app has far more headroom.
     assert!(per_frame.as_millis() < 250, "frame took {per_frame:?}");
 }
+
+#[test]
+fn inside_a_scroll_area_it_takes_a_bounded_height() {
+    let rig =
+        Rig { editor: Editor::default(), pr: PianoRollState::default(), actions: Vec::new(), playhead: None };
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+        |ui, r: &mut Rig| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let out = piano_roll(ui, &mut r.editor, &mut r.pr, &PianoRollModel::default());
+                r.actions.extend(out);
+            });
+        },
+        rig,
+    );
+    h.run_steps(2);
+    let size = h.state().pr.view.size();
+    assert!(size.height > 0.0 && size.height < 600.0, "{size:?}");
+    assert_eq!(h.state().pr.last_frame().playhead_x, None);
+}
