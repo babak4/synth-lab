@@ -1,0 +1,627 @@
+//! The project menu (ports `src/ui/ProjectMenu.tsx`, plan R7.5 and T5.7): a Project button with a
+//! panel for the project name, New project (asking first when there are changes not saved to a
+//! file), Open, Save and Save as, and the autosave status beside it. The File menu's New, Open,
+//! Save and Save as come here through [`ProjectMenu::command`].
+//!
+//! The project lives in [`ProjectStore`]; [`ProjectFileStore`] turns it into file text and back and
+//! knows whether it is saved. This module holds what the menu is in the middle of and the file the
+//! project was last opened from or saved to, which Save writes again.
+//!
+//! There are no native open and save panels yet (they wait for R8, like the preset dialogs), so
+//! Open and Save as take a typed path, and a `.synthlab.json` file dropped on the window opens.
+//! The title bar's edited mark is [`window_title`]; the file association comes with the bundle (R8.1).
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, RichText, TextEdit, Ui, Window, vec2};
+use synth_state::project_file_store::PROJECT_NAME_MAX;
+use synth_state::{Message, MessageKind, Persistence, ProjectFileStore, ProjectStore, SaveStatus};
+
+use crate::presets::expand_home;
+use crate::theme;
+
+/// The accessible name of the Project button and its panel.
+pub const PROJECT_BUTTON_LABEL: &str = "Project";
+/// The accessible name of the project name field.
+pub const PROJECT_NAME_LABEL: &str = "Project name";
+/// The accessible name of the path field in Open.
+pub const OPEN_FIELD_LABEL: &str = "Open a project file";
+/// The accessible name of the path field in Save as.
+pub const SAVE_FIELD_LABEL: &str = "Save project to file";
+
+const FIELD_WIDTH: f32 = 320.0;
+
+/// The File menu's project items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectCommand {
+    New,
+    Open,
+    Save,
+    SaveAs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Dialog {
+    Open { path: String },
+    SaveAs { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    TogglePanel,
+    ClosePanel,
+    Rename(String),
+    Command(ProjectCommand),
+    ConfirmNew,
+    CancelNew,
+    DismissNotice,
+    Submit,
+    CancelDialog,
+}
+
+/// The project menu's UI state. Draw it with [`ProjectMenu::show`] in the top bar.
+#[derive(Debug, Default)]
+pub struct ProjectMenu {
+    panel_open: bool,
+    confirming_new: bool,
+    /// The name as typed; an empty name is not committed and reverts when the field loses focus.
+    name_draft: Option<String>,
+    dialog: Option<Dialog>,
+    focus_field: bool,
+    /// The file the project was last opened from or saved to; Save writes it again.
+    file: Option<PathBuf>,
+    /// A message of the menu's own (a file that could not be read or written), shown until the
+    /// file store's message changes.
+    notice: Option<(Message, u64)>,
+}
+
+impl ProjectMenu {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The file Save writes to, once the project was opened from or saved to one.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Whether the panel or a dialog is open.
+    pub fn is_open(&self) -> bool {
+        self.panel_open || self.dialog.is_some()
+    }
+
+    /// Runs a File menu item. New asks first when there are unsaved changes; Save without a file
+    /// opens Save as.
+    pub fn command(
+        &mut self,
+        command: ProjectCommand,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+    ) {
+        match command {
+            ProjectCommand::New => {
+                if file.has_unsaved_changes(project) && !self.confirming_new {
+                    self.panel_open = true;
+                    self.confirming_new = true;
+                } else {
+                    self.confirming_new = false;
+                    self.file = None;
+                    self.notice = None;
+                    file.new_project(project);
+                }
+            }
+            ProjectCommand::Open => {
+                let dir =
+                    self.file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(documents_dir);
+                self.open_dialog(Dialog::Open {
+                    path: dir.map_or_else(String::new, |d| path_text(&d) + "/"),
+                });
+            }
+            ProjectCommand::Save => match self.file.clone() {
+                Some(path) => {
+                    self.save_to(&path, project, file);
+                }
+                None => self.command(ProjectCommand::SaveAs, project, file),
+            },
+            ProjectCommand::SaveAs => {
+                let name = synth_core::project_file::project_file_name(&project.project().name);
+                let path = self
+                    .file
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+                    .or_else(documents_dir)
+                    .map_or_else(|| PathBuf::from(&name), |d| d.join(&name));
+                self.open_dialog(Dialog::SaveAs { path: path_text(&path) });
+            }
+        }
+    }
+
+    /// Draws the button, the autosave status and the panel or dialog, and applies what the user did.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+        persistence: &mut Persistence,
+    ) {
+        let mut actions = Vec::new();
+        ui.horizontal(|ui| self.bar(ui, persistence, &mut actions));
+        self.panel(ui.ctx(), project, file, &mut actions);
+        self.dialog_window(ui.ctx(), &mut actions);
+        for action in actions {
+            self.apply(action, project, file, persistence);
+        }
+    }
+
+    /// Opens any `.synthlab.json` file dropped on the window this frame. Call it once per frame.
+    pub fn handle_dropped_files(
+        &mut self,
+        ctx: &Context,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+    ) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            let location = f.path();
+            let name = location.file_name().map_or_default(|n| n.to_string_lossy().to_lowercase());
+            if !name.ends_with(".synthlab.json") {
+                continue;
+            }
+            match f.bytes().map(String::from_utf8) {
+                Ok(Ok(text)) => {
+                    self.notice = None;
+                    if file.open_text(project, &text) {
+                        self.file = Some(location.to_path_buf());
+                    }
+                }
+                _ => self.set_notice(file, read_error(location)),
+            }
+        }
+    }
+
+    fn open_dialog(&mut self, dialog: Dialog) {
+        self.dialog = Some(dialog);
+        self.focus_field = true;
+    }
+
+    fn bar(&mut self, ui: &mut Ui, persistence: &Persistence, actions: &mut Vec<Action>) {
+        let button = ui.selectable_label(self.panel_open, PROJECT_BUTTON_LABEL);
+        if button.clicked() {
+            actions.push(Action::TogglePanel);
+        }
+        let p = theme::palette(ui.ctx());
+        let (text, colour) = match persistence.status() {
+            SaveStatus::Idle => ("", p.text_muted),
+            SaveStatus::Saving => ("Saving\u{2026}", p.text_muted),
+            SaveStatus::Saved => ("Saved", p.text_muted),
+            SaveStatus::Error => ("Could not save", p.danger),
+        };
+        ui.label(RichText::new(text).small().color(colour)).accessible_name("Autosave status");
+        if let Some(notice) = persistence.notice() {
+            ui.label(RichText::new(notice).small().color(p.danger)).on_hover_text(notice);
+            if ui.small_button("\u{d7}").accessible_name("Dismiss project notice").clicked() {
+                actions.push(Action::DismissNotice);
+            }
+        }
+    }
+
+    fn panel(
+        &mut self,
+        ctx: &Context,
+        project: &ProjectStore,
+        file: &ProjectFileStore,
+        actions: &mut Vec<Action>,
+    ) {
+        if !self.panel_open {
+            return;
+        }
+        let unsaved = file.has_unsaved_changes(project);
+        let message = self.visible_message(file).cloned();
+        Window::new(PROJECT_BUTTON_LABEL)
+            .id(Id::unique("synth-ui::project_menu::panel"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::LEFT_TOP, vec2(16.0, 64.0))
+            .show(ctx, |ui| {
+                // Esc closes the panel and is taken, so the keyboard player does not also panic.
+                if self.dialog.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    actions.push(Action::ClosePanel);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    let mut text = self.name_draft.clone().unwrap_or_else(|| project.project().name.clone());
+                    let field = ui
+                        .add(
+                            TextEdit::singleline(&mut text)
+                                .id(Id::unique("synth-ui::project_menu::name"))
+                                .char_limit(PROJECT_NAME_MAX)
+                                .desired_width(220.0),
+                        )
+                        .accessible_name(PROJECT_NAME_LABEL);
+                    if field.changed() {
+                        actions.push(Action::Rename(text));
+                    }
+                    if field.lost_focus() {
+                        self.name_draft = None;
+                    }
+                });
+                ui.label(if unsaved {
+                    "Changes not saved to a file"
+                } else {
+                    "No unsaved changes to a file"
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("New project").clicked() {
+                        actions.push(Action::Command(ProjectCommand::New));
+                    }
+                    if ui.button("Open file\u{2026}").clicked() {
+                        actions.push(Action::Command(ProjectCommand::Open));
+                    }
+                    if ui.button("Save file").clicked() {
+                        actions.push(Action::Command(ProjectCommand::Save));
+                    }
+                    if ui.button("Save as\u{2026}").clicked() {
+                        actions.push(Action::Command(ProjectCommand::SaveAs));
+                    }
+                });
+                if self.confirming_new {
+                    ui.group(|ui| {
+                        ui.label("Discard the changes that are not saved to a file?");
+                        ui.horizontal(|ui| {
+                            if ui.button("Start new project").clicked() {
+                                actions.push(Action::ConfirmNew);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                actions.push(Action::CancelNew);
+                            }
+                        });
+                    });
+                }
+                if let Some(m) = message {
+                    let p = theme::palette(ui.ctx());
+                    let colour = if m.kind == MessageKind::Error { p.danger } else { p.text_muted };
+                    ui.label(RichText::new(m.text).color(colour));
+                }
+                if ui.button("Close").clicked() {
+                    actions.push(Action::ClosePanel);
+                }
+            });
+    }
+
+    fn dialog_window(&mut self, ctx: &Context, actions: &mut Vec<Action>) {
+        let Some(dialog) = &mut self.dialog else { return };
+        let (title, field_label, submit, text) = match dialog {
+            Dialog::Open { path } => ("Open project", OPEN_FIELD_LABEL, "Open", path),
+            Dialog::SaveAs { path } => ("Save project as", SAVE_FIELD_LABEL, "Save", path),
+        };
+        let field_id = Id::unique("synth-ui::project_menu::field");
+        let focus_field = std::mem::take(&mut self.focus_field);
+        Window::new(title)
+            .id(Id::unique("synth-ui::project_menu::dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 64.0))
+            .show(ctx, |ui| {
+                let escape = ui.memory(|m| m.has_focus(field_id))
+                    && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                ui.horizontal(|ui| {
+                    ui.label("File");
+                    let field = ui
+                        .add(TextEdit::singleline(text).id(field_id).desired_width(FIELD_WIDTH).event_filter(
+                            EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                escape: true,
+                                ..Default::default()
+                            },
+                        ))
+                        .accessible_name(field_label);
+                    if focus_field {
+                        field.request_focus();
+                    }
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        actions.push(Action::Submit);
+                    }
+                });
+                if submit == "Open" {
+                    ui.label(
+                        RichText::new("You can also drop a .synthlab.json file on the window.")
+                            .small()
+                            .weak(),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(submit).clicked() {
+                        actions.push(Action::Submit);
+                    }
+                    if ui.button("Cancel").clicked() || escape {
+                        actions.push(Action::CancelDialog);
+                    }
+                });
+            });
+    }
+
+    fn apply(
+        &mut self,
+        action: Action,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+        persistence: &mut Persistence,
+    ) {
+        match action {
+            Action::TogglePanel => {
+                self.panel_open = !self.panel_open;
+                self.confirming_new = false;
+            }
+            Action::ClosePanel => {
+                self.panel_open = false;
+                self.confirming_new = false;
+            }
+            Action::Rename(name) => {
+                if !name.trim().is_empty() {
+                    file.rename(project, &name);
+                }
+                self.name_draft = Some(name);
+            }
+            Action::Command(c) => self.command(c, project, file),
+            Action::ConfirmNew => self.command(ProjectCommand::New, project, file),
+            Action::CancelNew => self.confirming_new = false,
+            Action::DismissNotice => persistence.dismiss_notice(),
+            Action::CancelDialog => self.dialog = None,
+            Action::Submit => self.submit(project, file),
+        }
+    }
+
+    fn submit(&mut self, project: &mut ProjectStore, file: &mut ProjectFileStore) {
+        let Some(dialog) = self.dialog.clone() else { return };
+        let done = match dialog {
+            Dialog::Open { path } => {
+                let location = expand_home(&path);
+                if let Ok(text) = std::fs::read_to_string(&location) {
+                    self.notice = None;
+                    let opened = file.open_text(project, &text);
+                    if opened {
+                        self.file = Some(location);
+                    }
+                    opened
+                } else {
+                    self.set_notice(file, read_error(&location));
+                    false
+                }
+            }
+            Dialog::SaveAs { path } => self.save_to(&expand_home(&path), project, file),
+        };
+        if done {
+            self.dialog = None;
+        }
+    }
+
+    /// Writes the project to `path`. True when written; the project then counts as saved.
+    fn save_to(&mut self, path: &Path, project: &ProjectStore, file: &mut ProjectFileStore) -> bool {
+        let saved_at = iso_timestamp(SystemTime::now());
+        let text = synth_core::project_file::serialise_project(project.project(), &saved_at);
+        match std::fs::write(path, &text) {
+            Ok(()) => {
+                // Marks the project saved; the menu's notice names the real path.
+                let _ = file.save_to_file(project, &saved_at);
+                self.set_notice(file, Message::info(format!("Saved to {}.", path.display())));
+                self.file = Some(path.to_path_buf());
+                true
+            }
+            Err(e) => {
+                self.set_notice(file, Message::error(format!("Could not write {} ({e}).", path.display())));
+                false
+            }
+        }
+    }
+
+    fn visible_message<'a>(&'a self, file: &'a ProjectFileStore) -> Option<&'a Message> {
+        match &self.notice {
+            Some((m, revision)) if *revision == file.revision() => Some(m),
+            _ => file.message(),
+        }
+    }
+
+    fn set_notice(&mut self, file: &ProjectFileStore, message: Message) {
+        self.notice = Some((message, file.revision()));
+    }
+}
+
+/// The window title: the project name, with a leading dot while there are changes not saved to a
+/// file (the document-edited mark).
+pub fn window_title(project: &ProjectStore, file: &ProjectFileStore) -> String {
+    let name = &project.project().name;
+    if file.has_unsaved_changes(project) {
+        format!("\u{2022} {name} \u{2013} Synth Lab")
+    } else {
+        format!("{name} \u{2013} Synth Lab")
+    }
+}
+
+fn read_error(path: &Path) -> Message {
+    Message::error(format!("Could not read {}. Nothing was changed.", path.display()))
+}
+
+fn documents_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join("Documents"))
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// `time` as an ISO 8601 UTC timestamp with milliseconds, like JavaScript's `toISOString()`.
+pub fn iso_timestamp(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days.cast_signed() + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        since.subsec_millis()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use synth_core::contracts::Project;
+
+    use super::*;
+
+    struct State {
+        menu: ProjectMenu,
+        project: ProjectStore,
+        file: ProjectFileStore,
+        persistence: Persistence,
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("synth-ui-project-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn harness(dir: &Path) -> Harness<'static, State> {
+        let project = ProjectStore::new(Project::default());
+        let file = ProjectFileStore::new(&project);
+        let state = State { menu: ProjectMenu::new(), project, file, persistence: Persistence::new(dir) };
+        Harness::builder().with_size(vec2(1000.0, 600.0)).build_ui_state(
+            |ui, s: &mut State| s.menu.show(ui, &mut s.project, &mut s.file, &mut s.persistence),
+            state,
+        )
+    }
+
+    #[test]
+    fn formats_iso_timestamps_like_javascript() {
+        assert_eq!(iso_timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        let t = UNIX_EPOCH + Duration::from_millis(1_778_000_000_123);
+        assert_eq!(iso_timestamp(t), "2026-05-05T16:53:20.123Z");
+        let leap = UNIX_EPOCH + Duration::from_hours(264_384);
+        assert_eq!(iso_timestamp(leap), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn the_title_marks_unsaved_changes() {
+        let mut project = ProjectStore::new(Project::default());
+        let file = ProjectFileStore::new(&project);
+        assert!(!window_title(&project, &file).starts_with('\u{2022}'));
+        project.set_tempo(90.0);
+        assert!(window_title(&project, &file).starts_with('\u{2022}'));
+    }
+
+    #[test]
+    fn new_project_asks_first_when_there_are_unsaved_changes() {
+        let dir = temp_dir("new");
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(90.0);
+        h.get_by_label(PROJECT_BUTTON_LABEL).click();
+        h.run_steps(2);
+        h.run_steps(1);
+        assert!(h.query_all_by_value("Changes not saved to a file").next().is_some());
+        h.get_by_label("New project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 90.0);
+        h.get_by_label("Start new project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, Project::default().tempo);
+        assert!(!h.state().file.has_unsaved_changes(&h.state().project));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_writes_a_file_that_open_reads_back_and_save_reuses_it() {
+        let dir = temp_dir("save");
+        let mut h = harness(&dir);
+        let path = dir.join("song.synthlab.json");
+        {
+            let s = h.state_mut();
+            s.project.set_tempo(101.0);
+            s.menu.command(ProjectCommand::SaveAs, &mut s.project, &mut s.file);
+        }
+        h.run_steps(2);
+        h.get_by_label(SAVE_FIELD_LABEL);
+        h.state_mut().menu.dialog = Some(Dialog::SaveAs { path: path_text(&path) });
+        h.run_steps(1);
+        h.get_by_label("Save").click();
+        h.run_steps(2);
+        assert!(path.exists());
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(!h.state().file.has_unsaved_changes(&h.state().project));
+
+        // Save writes the same file again without asking.
+        {
+            let s = h.state_mut();
+            s.project.set_tempo(77.0);
+            s.menu.command(ProjectCommand::Save, &mut s.project, &mut s.file);
+        }
+        assert!(h.state().menu.dialog.is_none());
+        assert!(std::fs::read_to_string(&path).unwrap().contains("77"));
+
+        {
+            let s = h.state_mut();
+            s.file.new_project(&mut s.project);
+            s.menu.command(ProjectCommand::Open, &mut s.project, &mut s.file);
+            s.menu.dialog = Some(Dialog::Open { path: path_text(&path) });
+        }
+        h.run_steps(2);
+        h.get_by_label("Open").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 77.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_changes_nothing_and_says_so() {
+        let dir = temp_dir("bad");
+        let mut h = harness(&dir);
+        let bad = dir.join("bad.synthlab.json");
+        std::fs::write(&bad, "{ not json").unwrap();
+        {
+            let s = h.state_mut();
+            s.project.set_tempo(99.0);
+            s.menu.panel_open = true;
+            s.menu.dialog = Some(Dialog::Open { path: path_text(&bad) });
+        }
+        h.run_steps(2);
+        h.get_by_label("Open").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 99.0);
+        assert!(h.state().menu.dialog.is_some());
+        assert_eq!(h.state().file.message().map(|m| m.kind), Some(MessageKind::Error));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_in_the_panel_renames_the_project() {
+        let dir = temp_dir("rename");
+        let mut h = harness(&dir);
+        h.get_by_label(PROJECT_BUTTON_LABEL).click();
+        h.run_steps(3);
+        h.get_by_label(PROJECT_NAME_LABEL).focus();
+        h.run_steps(1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_label(PROJECT_NAME_LABEL).type_text("Night drive");
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().name, "Night drive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

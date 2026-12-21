@@ -7,6 +7,7 @@ pub mod help;
 pub mod keyboard;
 pub mod kit;
 pub mod presets;
+pub mod project_menu;
 pub mod shell;
 pub mod synth;
 pub mod theme;

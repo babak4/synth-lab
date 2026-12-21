@@ -17,21 +17,24 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use eframe::egui::{self, Key, Modifiers, Ui};
 use synth_audio::{Controller, Host};
 use synth_content::HelpContent;
-use synth_core::contracts::{AppEvent, AudioHost, EventBus, SynthEngine, VoiceState};
+use synth_core::contracts::{AppEvent, AudioHost, EventBus, Project, SynthEngine, VoiceState};
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
-    AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, PresetStore, TabStore, TryThisStore,
+    AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, Persistence, PresetStore,
+    ProjectFileStore, ProjectStore, TabStore, TryThisStore,
 };
 use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
 use synth_ui::presets::PresetMenu;
+use synth_ui::project_menu::{self, ProjectCommand, ProjectMenu};
 use synth_ui::shell::{self, AudioStatus, MenuCommand, ShellAction, ShellModel, ShellSlots};
 use synth_ui::synth::{self, PanelOutput, SectionExtras};
 use synth_ui::visualisers::{self, EnvKind, OutputInput};
@@ -47,6 +50,12 @@ pub struct SynthLabApp {
     editor: Editor,
     presets: PresetStore,
     preset_menu: PresetMenu,
+    project_file: ProjectFileStore,
+    project_menu: ProjectMenu,
+    /// Autosave of the working project (`project.json` in the data folder).
+    persistence: Persistence,
+    /// The window title last sent, so it is only sent when it changes.
+    title: String,
     help_content: HelpContent,
     help: HelpStore,
     try_this: TryThisStore,
@@ -79,6 +88,13 @@ impl SynthLabApp {
             data_dir.as_ref().map_or_else(|| std::env::temp_dir().join("synth-lab"), Clone::clone);
         let mut presets = PresetStore::new(presets_dir.join("presets"));
         presets.init();
+        // The autosaved project comes back before anything depends on its tracks.
+        let mut persistence = Persistence::new(&presets_dir);
+        let mut restored = ProjectStore::new(Project::default());
+        persistence.restore(&mut restored, Instant::now());
+        let editor = Editor::new(restored.project().clone());
+        persistence.start(&editor.project);
+        let project_file = ProjectFileStore::new(&editor.project);
         let mut bus = EventBus::new();
         let notes = Rc::new(RefCell::new(NotesStore::new()));
         // The subscriptions live as long as the bus.
@@ -90,9 +106,13 @@ impl SynthLabApp {
             data_dir,
             tabs,
             app: AppStore::new(),
-            editor: Editor::default(),
+            editor,
             presets,
             preset_menu: PresetMenu::new(),
+            project_file,
+            project_menu: ProjectMenu::new(),
+            persistence,
+            title: String::new(),
             help_content: HelpContent::embedded(),
             help: HelpStore::new(),
             try_this: TryThisStore::new(),
@@ -139,8 +159,31 @@ impl SynthLabApp {
                     self.start_audio();
                 }
             }
-            // Projects and settings come with R7.
-            ShellAction::Menu(_) => {}
+            ShellAction::Menu(MenuCommand::NewProject) => self.project_command(ProjectCommand::New),
+            ShellAction::Menu(MenuCommand::OpenProject) => self.project_command(ProjectCommand::Open),
+            ShellAction::Menu(MenuCommand::SaveProject) => self.project_command(ProjectCommand::Save),
+            ShellAction::Menu(MenuCommand::SaveProjectAs) => self.project_command(ProjectCommand::SaveAs),
+            // About and Settings have nothing to show yet.
+            ShellAction::Menu(MenuCommand::About | MenuCommand::Settings) => {}
+        }
+    }
+
+    fn project_command(&mut self, command: ProjectCommand) {
+        self.project_menu.command(command, &mut self.editor.project, &mut self.project_file);
+    }
+
+    /// Autosaves the project when its timer is due, and keeps the window title (with its edited
+    /// mark) in step.
+    fn sync_project(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.persistence.update(&self.editor.project, now);
+        if let Some(deadline) = self.persistence.next_deadline() {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
+        let title = project_menu::window_title(&self.editor.project, &self.project_file);
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
     }
 
@@ -287,6 +330,7 @@ impl eframe::App for SynthLabApp {
 
     fn on_exit(&mut self) {
         self.save_settings();
+        self.persistence.flush(&self.editor.project, Instant::now());
         self.engines.dispose();
     }
 }
@@ -301,6 +345,7 @@ impl SynthLabApp {
         let mut gesture = self.player.take_first_gesture();
         // Preset loads land in the patch store; `sync_audio` below records them and loads the engine.
         let _ = self.preset_menu.handle_dropped_files(&ctx, &mut self.presets, &mut self.editor.patch);
+        self.project_menu.handle_dropped_files(&ctx, &mut self.editor.project, &mut self.project_file);
 
         let model = ShellModel {
             tab: self.tabs.tab(),
@@ -324,6 +369,10 @@ impl SynthLabApp {
             presets: &mut self.presets,
             preset_menu: &mut self.preset_menu,
             patch: &mut self.editor.patch,
+            project: &mut self.editor.project,
+            project_file: &mut self.project_file,
+            project_menu: &mut self.project_menu,
+            persistence: &mut self.persistence,
             host: &self.host,
             audio_error: self.audio_error.as_deref(),
             params,
@@ -390,6 +439,7 @@ impl SynthLabApp {
         events.extend(self.try_this.take_events());
         self.dispatch(events);
         self.save_settings();
+        self.sync_project(&ctx);
     }
 }
 
@@ -399,6 +449,10 @@ struct Slots<'a> {
     presets: &'a mut PresetStore,
     preset_menu: &'a mut PresetMenu,
     patch: &'a mut synth_state::PatchStore,
+    project: &'a mut ProjectStore,
+    project_file: &'a mut ProjectFileStore,
+    project_menu: &'a mut ProjectMenu,
+    persistence: &'a mut Persistence,
     host: &'a Host,
     audio_error: Option<&'a str>,
     params: PatchParams,
@@ -415,6 +469,7 @@ struct Slots<'a> {
 
 impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
+        self.project_menu.show(ui, self.project, self.project_file, self.persistence);
         let _ = self.preset_menu.show(ui, self.presets, self.patch);
         let mut db = self.app.master_volume_db();
         if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
@@ -561,6 +616,38 @@ mod tests {
         drop(h);
         let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
         assert_eq!(h.state().tabs.tab(), TabId::Effects);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_project_is_autosaved_and_comes_back_on_the_next_run() {
+        let dir = temp_dir("app-autosave");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        h.run_steps(2);
+        assert!(h.state().title.starts_with('\u{2022}'));
+        let app = h.state_mut();
+        app.persistence.flush(&app.editor.project, Instant::now());
+        drop(h);
+        let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        assert_eq!(h.state().editor.project.project().tempo, 97.0);
+        assert!(!h.state().editor.history.can_undo());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_menu_new_project_asks_before_discarding_unsaved_changes() {
+        let dir = temp_dir("app-new");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        h.state_mut().apply(&egui::Context::default(), ShellAction::Menu(MenuCommand::NewProject));
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tempo, 97.0);
+        h.get_by_label("Start new project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tempo, Project::default().tempo);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
