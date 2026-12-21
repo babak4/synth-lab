@@ -11,6 +11,11 @@ publish.workspace = true
 # Adds synth-core, synth-state and synth-content as the panels arrive (R4, R5, R6).
 # Never synth-dsp or synth-audio: that absence is the layer rule (plan 3.1).
 egui.workspace = true
+synth-core.workspace = true
+
+[dev-dependencies]
+egui = { workspace = true, features = ["default_fonts"] }
+egui_kittest = { workspace = true }
 
 [lints]
 workspace = true
