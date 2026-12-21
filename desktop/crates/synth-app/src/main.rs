@@ -48,10 +48,10 @@ impl SynthLabApp {
     fn apply(&mut self, ctx: &egui::Context, action: ShellAction) {
         match action {
             ShellAction::SelectTab(tab) | ShellAction::Menu(MenuCommand::ShowTab(tab)) => {
-                self.model.tab = tab
+                self.model.tab = tab;
             }
             ShellAction::Menu(MenuCommand::ToggleHelp | MenuCommand::HelpIndex) => {
-                self.model.help_open ^= true
+                self.model.help_open ^= true;
             }
             ShellAction::Menu(MenuCommand::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             ShellAction::Menu(MenuCommand::ToggleFullScreen) => {
