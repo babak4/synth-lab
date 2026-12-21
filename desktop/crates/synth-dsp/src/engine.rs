@@ -262,6 +262,12 @@ impl Engine {
         self.schedule(EngineCommand { at, kind: CommandKind::SetTrackGain { track: TrackSlot(0), gain } });
     }
 
+    /// Commands queued and not yet applied. [`Engine::schedule`] stays allocation-free below
+    /// [`QUEUE_CAPACITY`].
+    pub fn pending_commands(&self) -> usize {
+        self.queue.len()
+    }
+
     /// Patches replaced by `LoadPatch`, to be dropped off the audio thread.
     pub fn take_retired(&mut self) -> impl Iterator<Item = Box<PatchParams>> + '_ {
         self.retired.drain(..)

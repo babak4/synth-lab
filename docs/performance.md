@@ -95,3 +95,26 @@ exact `when`, so no DC reaches the filter early).
   over a 30-minute session.
 - Possible further savings if needed: skip oscillators whose mixer level is 0; a mono or shorter hall
   impulse; a quality setting.
+
+## Desktop (Rust, plan R3.2)
+
+The desktop port has the same two tools, built on the graph the app uses (`synth-audio`):
+
+- **Live:** `cd desktop && cargo run -p synth-app --release -- --bench [seconds]` plays 8 tracks ×
+  8 held voices of the bench patch above (distortion, ping-pong delay, shared hall reverb) on the
+  default output device. It reports callback time per block as a share of the block's deadline
+  (p50, p99, max), callbacks that ran over the deadline, xruns the device reported, dropped
+  commands, and audio-clock drift against wall-clock time.
+- **Offline:** `cargo run -p synth-app --release -- --bench-offline [seconds]` renders the same
+  load without a device in 128-frame blocks and reports × real time. As in the browser, this
+  overstates headroom: it has no hard deadline.
+
+| Check | Result |
+| --- | --- |
+| Offline, 8×8, every effect on, shared hall, 48 kHz (one core of a cloud AMD EPYC VM, Linux, release build) | **2.0× real time**; block time p50 50%, p99 66% of the deadline, max 133% |
+| Live on the Apple M3 | **not measured**: the build machine had no audio device |
+| Live on an M1 MacBook Air | **not measured**: needs a person with the hardware |
+
+The 2.0× figure is below the 4× that plan milestone M1 asks for, but it comes from a shared cloud
+VM, not an M-series Mac, so it says nothing yet about the M1 target. Run both modes on the M3 and an
+M1 and record the results here before calling the desktop capacity target met.

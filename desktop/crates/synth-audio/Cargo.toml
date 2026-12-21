@@ -8,7 +8,21 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Depends on synth-core and synth-dsp once R3.1 adds the host.
+synth-core.workspace = true
+synth-dsp.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+# Optional, off by default: its licence (BSD-1-Clause) is not on the `deny.toml` list for
+# shipped code. Tests and examples use it as a dev-dependency.
+assert_no_alloc = { workspace = true, optional = true }
+
+[features]
+# Debug builds abort if the device callback allocates, when the binary installs
+# `assert_no_alloc::AllocDisabler` (plan 6.3).
+alloc-check = ["dep:assert_no_alloc"]
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
 
 # The only crate allowed `unsafe`, and only with a comment and a review (plan 4.2 rule 5), so it
 # repeats the workspace lints with `unsafe_code` relaxed from forbid to deny.

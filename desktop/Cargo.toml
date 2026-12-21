@@ -11,10 +11,11 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates. Each is listed here when another crate first depends on it (synth-dsp,
-# synth-audio and synth-state follow as later tasks wire them in).
+# synth-state follows as later tasks wire them in).
 synth-content = { path = "crates/synth-content" }
 synth-core = { path = "crates/synth-core" }
 synth-dsp = { path = "crates/synth-dsp" }
+synth-audio = { path = "crates/synth-audio" }
 synth-ui = { path = "crates/synth-ui" }
 
 # External crates. Versions are pinned here and upgraded together (plan section 10).
@@ -28,6 +29,8 @@ serde_yaml_ng = "0.10.0"
 proptest = "1.12.0"
 realfft = "3.5.1"
 assert_no_alloc = "1.1.2"
+cpal = "0.18.2"
+rtrb = "0.3.6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

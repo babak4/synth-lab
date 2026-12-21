@@ -784,3 +784,30 @@ fn hub_releases_a_convolver_after_the_last_send_and_its_tail() {
     assert!(hub.take_released().is_some());
     assert!(hub.take_released().is_none());
 }
+
+#[test]
+fn installed_convolver_waits_stopped_and_is_reused_by_attach() {
+    let mut hub = ReverbHub::new(SR);
+    let built = Box::new(Convolver::for_size(ReverbSize::Room, SR));
+    let addr = std::ptr::from_ref::<Convolver>(&built);
+    assert!(hub.install(ReverbSize::Room, built).is_none());
+    assert_eq!(hub.active_convolvers(), 0, "an installed convolver costs nothing until attached");
+    let spare = Box::new(Convolver::for_size(ReverbSize::Room, SR));
+    assert!(hub.install(ReverbSize::Room, spare).is_some(), "the slot is taken: handed back");
+
+    let port = hub.attach(ReverbSize::Room);
+    assert_eq!(hub.active_convolvers(), 1);
+    assert!(std::ptr::eq(hub.convolver(ReverbSize::Room).unwrap(), addr), "attach reused it");
+    let x = impulse(BLOCK);
+    let (mut l, mut r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+    let mut wet = 0.0;
+    for _ in 0..(SR as usize / BLOCK) {
+        hub.accumulate(&port, &x, &x, &[1.0; BLOCK]);
+        l.fill(0.0);
+        r.fill(0.0);
+        hub.process_stereo(&mut l, &mut r);
+        wet += rms(&l);
+    }
+    assert!(wet > 0.0, "the installed convolver runs once attached");
+    hub.detach(port);
+}
