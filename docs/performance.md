@@ -111,10 +111,10 @@ The desktop port has the same two tools, built on the graph the app uses (`synth
 
 | Check | Result |
 | --- | --- |
-| Offline, 8×8, every effect on, shared hall, 48 kHz (one core of a cloud AMD EPYC VM, Linux, release build) | **2.0× real time**; block time p50 50%, p99 66% of the deadline, max 133% |
+| Offline, 8×8, every effect on, shared hall, 48 kHz (one core of a cloud AMD EPYC VM, Linux, release build) | **2.1× real time**; block time p50 48%, p99 about 55% of the deadline; the max (65% to 237% across runs) follows the VM's scheduling |
 | Live on the Apple M3 | **not measured**: the build machine had no audio device |
 | Live on an M1 MacBook Air | **not measured**: needs a person with the hardware |
 
-The 2.0× figure is below the 4× that plan milestone M1 asks for, but it comes from a shared cloud
+The 2.1× figure is below the 4× that plan milestone M1 asks for, but it comes from a shared cloud
 VM, not an M-series Mac, so it says nothing yet about the M1 target. Run both modes on the M3 and an
 M1 and record the results here before calling the desktop capacity target met.

@@ -99,11 +99,12 @@ fn levels_match_web_audio_within_half_a_db() {
             assert!(db_ratio(got, want) < 0.5, "{shape:?} at {hz} Hz: RMS {got}, want {want}");
         }
     }
-    // Peaks: sine and triangle reach ±1; the band-limited saw and square stay near their level.
+    // Peaks: sine and triangle reach ±1. The band-limited saw and square overshoot their level by
+    // the Gibbs ripple of their partials and peak near 1, as Chromium's peak-normalised waves do.
     assert!((peak(&osc(OscShape::Sine, F0, 0.5, 0.2)) - 1.0).abs() < 1e-3);
     assert!((peak(&osc(OscShape::Triangle, F0, 0.5, 0.2)) - 1.0).abs() < 0.02);
-    assert!(peak(&osc(OscShape::Sawtooth, F0, 0.5, 0.2)) < f64::from(SAW_LEVEL) * 1.1);
-    assert!(peak(&osc(OscShape::Square, F0, 0.5, 0.2)) < f64::from(SQUARE_LEVEL) * 1.1);
+    assert!((peak(&osc(OscShape::Sawtooth, F0, 0.5, 0.2)) - 1.0).abs() < 0.03);
+    assert!((peak(&osc(OscShape::Square, F0, 0.5, 0.2)) - 1.0).abs() < 0.03);
 }
 
 /// Strongest spectral component more than 40 bins (58 Hz) from any harmonic of `hz`, in dB
@@ -128,19 +129,19 @@ fn worst_alias_db(shape: OscShape, hz: f64, pw: f64, below_hz: f64) -> f64 {
 #[test]
 fn aliasing_at_a_5_khz_fundamental_is_bounded() {
     // Stated level, measured at 48 kHz (strongest non-harmonic component relative to the
-    // fundamental). Two-sample polyBLEP cannot stop the first fold-back: the 5th harmonic (25 kHz)
-    // returns at 23 kHz at about −22 dB for saw and square. Below 12 kHz, where it is audible,
-    // every shape's aliasing is under −45 dB.
+    // fundamental). Saw, square and triangle read band-limited wavetables, so nothing folds back:
+    // they sit at the measurement floor (about −107 dB). The pulse is the JS app's polyBLEP worklet,
+    // whose two-sample correction cannot stop the first fold-back (25 kHz returns at 23 kHz).
     //              full band   below 16 kHz   below 12 kHz
-    // saw          −22.3       −36.0          −46.6
-    // square       −22.3       −36.0          −57.1
+    // saw          −106.9      −106.9         −106.9
+    // square       −106.9      −106.9         −106.9
+    // triangle     −106.9      −106.9         −106.9
     // pulse (37%)  −28.4       −35.6          −56.0
-    // triangle     −36.2       −52.8          −77.7
     let bounds = [
-        (OscShape::Sawtooth, -20.0, -33.0, -45.0),
-        (OscShape::Square, -20.0, -33.0, -45.0),
+        (OscShape::Sawtooth, -90.0, -90.0, -90.0),
+        (OscShape::Square, -90.0, -90.0, -90.0),
+        (OscShape::Triangle, -90.0, -90.0, -90.0),
         (OscShape::Pulse, -25.0, -33.0, -45.0),
-        (OscShape::Triangle, -33.0, -50.0, -70.0),
         (OscShape::Sine, -90.0, -90.0, -90.0),
     ];
     for (shape, full, b16, b12) in bounds {
@@ -167,7 +168,8 @@ fn phase_zero_is_zero_and_rising_like_oscillator_node() {
     assert!((quarter(OscShape::Sine) - 1.0).abs() < 1e-6);
     assert!((quarter(OscShape::Triangle) - 1.0).abs() < 0.02);
     assert!((quarter(OscShape::Sawtooth) - 0.5 * f64::from(SAW_LEVEL)).abs() < 0.01);
-    assert!((quarter(OscShape::Square) - f64::from(SQUARE_LEVEL)).abs() < 0.01);
+    // Mid-plateau the band-limited square ripples about its level.
+    assert!((quarter(OscShape::Square) - f64::from(SQUARE_LEVEL)).abs() < 0.02);
     // Square and pulse start mid rising edge, high for the first half.
     let sq = osc(OscShape::Square, F0, 0.5, 0.01);
     assert!(sq[0].abs() < 1e-6 && sq[10] > 0.8 && sq[60] < -0.8);
