@@ -124,6 +124,7 @@ impl TrackEngines {
     }
 
     /// Track id to engine slot for every track that has an engine (for the transport driver).
+    #[allow(dead_code, reason = "used by the transport driver wiring in app.rs (R7.2)")]
     pub fn slots(&self) -> Vec<(String, TrackSlot)> {
         self.mixer.slots()
     }
@@ -179,6 +180,21 @@ mod tests {
         engines.sync(editor.project.project(), editor.project.selected_track_id(), &editor.patch);
         assert_eq!(engines.len(), 1);
         assert!(engines.engine_mut(&first).is_none());
+    }
+
+    #[test]
+    fn slots_map_every_track_to_its_engine() {
+        let mut editor = Editor::default();
+        let mut engines = TrackEngines::new(Controller::new());
+        editor.project.add_track();
+        editor.sync();
+        engines.sync(editor.project.project(), editor.project.selected_track_id(), &editor.patch);
+        let slots = engines.slots();
+        let ids: Vec<_> = editor.project.project().tracks.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(slots.iter().map(|s| s.0.clone()).collect::<Vec<_>>(), ids);
+        for (id, slot) in &slots {
+            assert_eq!(engines.engine_mut(id).unwrap().slot(), *slot);
+        }
     }
 
     #[test]
