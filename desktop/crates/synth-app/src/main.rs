@@ -27,8 +27,15 @@ fn main() -> anyhow::Result<()> {
             .with_min_inner_size(shell::MIN_WINDOW_SIZE),
         ..Default::default()
     };
-    eframe::run_native("Synth Lab", options, Box::new(|_cc| Ok(Box::<SynthLabApp>::default())))
-        .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))
+    eframe::run_native(
+        "Synth Lab",
+        options,
+        Box::new(|cc| {
+            synth_ui::theme::apply(&cc.egui_ctx);
+            Ok(Box::<SynthLabApp>::default())
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))
 }
 
 #[derive(Debug, Default)]
