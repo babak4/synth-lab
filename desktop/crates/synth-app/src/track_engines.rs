@@ -124,7 +124,6 @@ impl TrackEngines {
     }
 
     /// Track id to engine slot for every track that has an engine (for the transport driver).
-    #[allow(dead_code, reason = "used by the transport driver wiring in app.rs (R7.2)")]
     pub fn slots(&self) -> Vec<(String, TrackSlot)> {
         self.mixer.slots()
     }

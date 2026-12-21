@@ -34,6 +34,7 @@ use synth_state::{
 };
 use synth_ui::composer::piano_roll::{self, PianoRollAction, PianoRollModel, PianoRollState};
 use synth_ui::composer::tracks::{self, TrackAction};
+use synth_ui::composer::transport::{self, TransportAction, TransportModel};
 use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
@@ -212,20 +213,33 @@ impl SynthLabApp {
         }
     }
 
-    /// Applies a track list request to the project (each maps onto one store call).
-    fn apply_track(&mut self, action: TrackAction) {
-        let project = &mut self.editor.project;
-        match action {
-            TrackAction::AddTrack => project.add_track(),
-            TrackAction::SelectTrack(id) => project.select_track(&id),
-            TrackAction::RenameTrack { id, name } => project.rename_track(&id, &name),
-            TrackAction::SetTrackVolume { id, db } => project.set_track_volume(&id, db),
-            TrackAction::SetTrackMute { id, mute } => project.set_track_mute(&id, mute),
-            TrackAction::SetTrackSolo { id, solo } => project.set_track_solo(&id, solo),
-            TrackAction::MoveTrack { id, to_index } => project.move_track(&id, to_index),
-            TrackAction::DuplicateTrack(id) => project.duplicate_track(&id),
-            TrackAction::RemoveTrack(id) => project.remove_track(&id),
+    /// Applies what the composer zones asked for: track list edits, piano-roll audition notes (into
+    /// `events`) and transport requests, with Space and Home when no widget took them. Returns true
+    /// when audio should start (an audition note, or Play).
+    fn apply_composer(
+        &mut self,
+        ctx: &egui::Context,
+        mut out: ComposerOutput,
+        now: Seconds,
+        events: &mut Vec<AppEvent>,
+    ) -> bool {
+        let mut gesture = false;
+        if self.tabs.tab() != TabId::Composition {
+            out.piano.extend(self.piano.release_all());
         }
+        for action in out.tracks {
+            action.apply(&mut self.editor.project);
+        }
+        for PianoRollAction::Audition { pitch, on } in out.piano {
+            gesture |= on;
+            events.push(self.audition(pitch, on, now));
+        }
+        for action in out.transport.into_iter().chain(transport::unclaimed_keys(ctx)) {
+            // Play is a user gesture: it starts audio when it is off.
+            gesture |= action == TransportAction::Toggle && !self.transport.is_running();
+            action.apply(&mut self.transport, &mut self.editor.project);
+        }
+        gesture
     }
 
     /// A piano-roll audition note, played on the selected track like the on-screen keyboard.
@@ -432,6 +446,7 @@ impl SynthLabApp {
             .map_or_else(|| (Vec::new(), 0.0), |e| (e.voice_states(), e.lfo_phase()));
         let params = self.editor.patch.patch().params;
         let notes = self.notes.borrow();
+        let transport_model = TransportModel::from_stores(&self.transport, &self.editor.project);
         let mut slots = Slots {
             app: &mut self.app,
             presets: &mut self.presets,
@@ -439,8 +454,8 @@ impl SynthLabApp {
             editor: &mut self.editor,
             piano: &mut self.piano,
             playhead: self.transport.is_running().then(|| self.transport.position()),
-            track_actions: Vec::new(),
-            piano_actions: Vec::new(),
+            transport: transport_model,
+            composer: ComposerOutput::default(),
             project_file: &mut self.project_file,
             project_menu: &mut self.project_menu,
             persistence: &mut self.persistence,
@@ -473,20 +488,9 @@ impl SynthLabApp {
         slots.keyboard.live = slots.app.keyboard_live();
         drop(notes);
         let actions = shell::show(ui, &model, &mut slots);
-        let Slots { panel, zone_actions, reset_clip, help_actions, track_actions, mut piano_actions, .. } =
-            slots;
-        if self.tabs.tab() != TabId::Composition {
-            piano_actions.extend(self.piano.release_all());
-        }
-        for action in track_actions {
-            self.apply_track(action);
-        }
-        for PianoRollAction::Audition { pitch, on } in piano_actions {
-            gesture |= on;
-            events.push(self.audition(pitch, on, now));
-        }
-
+        let Slots { panel, zone_actions, reset_clip, help_actions, composer, .. } = slots;
         self.help_keys(&ctx);
+        gesture |= self.apply_composer(&ctx, composer, now, &mut events);
         events.extend(self.player.handle_unclaimed(&ctx, &mut self.app, now));
         for action in zone_actions {
             match action {
@@ -519,11 +523,20 @@ impl SynthLabApp {
         }
         self.sync_audio();
         events.extend(self.try_this.take_events());
+        events.extend(self.transport.take_events());
         self.dispatch(events);
         self.save_settings();
         self.sync_project(&ctx);
         self.return_help_focus(&ctx, help_was_open, focused);
     }
+}
+
+/// What the composer zones (track list, piano roll, transport bar) asked for this frame.
+#[derive(Default)]
+struct ComposerOutput {
+    tracks: Vec<TrackAction>,
+    piano: Vec<PianoRollAction>,
+    transport: Vec<TransportAction>,
 }
 
 /// What the shell's zones draw from this frame, and what they asked for.
@@ -535,8 +548,8 @@ struct Slots<'a> {
     piano: &'a mut PianoRollState,
     /// The transport position while it runs, for the piano roll's playhead.
     playhead: Option<f64>,
-    track_actions: Vec<TrackAction>,
-    piano_actions: Vec<PianoRollAction>,
+    transport: TransportModel,
+    composer: ComposerOutput,
     project_file: &'a mut ProjectFileStore,
     project_menu: &'a mut ProjectMenu,
     persistence: &'a mut Persistence,
@@ -558,6 +571,7 @@ impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
         self.project_menu.show(ui, &mut self.editor.project, self.project_file, self.persistence);
         let _ = self.preset_menu.show(ui, self.presets, &mut self.editor.patch);
+        self.composer.transport.extend(transport::transport_bar(ui, &self.transport));
         let mut db = self.app.master_volume_db();
         if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
             self.app.set_global(ParamId::MasterVolume, db);
@@ -571,9 +585,9 @@ impl ShellSlots for Slots<'_> {
         if tab == TabId::Composition {
             let project = self.editor.project.project();
             let selected = self.editor.project.selected_track_id().to_owned();
-            self.track_actions.extend(tracks::track_list(ui, project, &selected));
+            self.composer.tracks.extend(tracks::track_list(ui, project, &selected));
             let model = PianoRollModel { playhead_tick: self.playhead };
-            self.piano_actions.extend(piano_roll::piano_roll(ui, self.editor, self.piano, &model));
+            self.composer.piano.extend(piano_roll::piano_roll(ui, self.editor, self.piano, &model));
             return;
         }
         let mut plots =
@@ -739,6 +753,40 @@ mod tests {
         h.get_by_label("Start new project").click();
         h.run_steps(2);
         assert_eq!(h.state().editor.project.project().tempo, Project::default().tempo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_composition_tab_shows_the_tracks_piano_roll_and_transport() {
+        let dir = temp_dir("app-composer");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().tabs.select(TabId::Composition);
+        h.run_steps(3);
+        h.get_by_label("Transport");
+        h.get_by_label(piano_roll::STATUS_LABEL);
+        assert_eq!(h.state().editor.project.project().tracks.len(), 1);
+        h.get_by_label("Add track").click();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tracks.len(), 2);
+        // The driver sees every track's engine slot.
+        h.run_steps(1);
+        assert_eq!(h.state().engines.slots().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn space_plays_and_stops_the_song() {
+        let dir = temp_dir("app-transport");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.input_mut().focused = true;
+        h.run_steps(2);
+        key(&mut h, egui::Key::Space, true);
+        key(&mut h, egui::Key::Space, false);
+        assert!(h.state().transport.is_running());
+        key(&mut h, egui::Key::Space, true);
+        key(&mut h, egui::Key::Space, false);
+        assert!(!h.state().transport.is_running());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
