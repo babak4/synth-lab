@@ -2,6 +2,7 @@
 //! `synth-audio`, so it cannot reach audio code; it talks to sound only through the traits in
 //! `synth_core::contracts`.
 
+pub mod composer;
 pub mod help;
 pub mod keyboard;
 pub mod kit;
