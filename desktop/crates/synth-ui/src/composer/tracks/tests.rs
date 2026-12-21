@@ -186,7 +186,13 @@ fn renames_on_enter_reverts_on_escape_ignores_empty_names() {
 }
 
 fn note(pitch: u8, start: u64, duration: u64) -> Note {
-    Note { id: format!("{pitch}-{start}"), pitch, start: Ticks(start), duration: Ticks(duration), velocity: 100 }
+    Note {
+        id: format!("{pitch}-{start}"),
+        pitch,
+        start: Ticks(start),
+        duration: Ticks(duration),
+        velocity: 100,
+    }
 }
 
 #[test]
@@ -207,8 +213,8 @@ fn close(a: f64, b: f64) -> bool {
 
 #[test]
 fn mini_notes_are_empty_for_no_notes_or_no_length() {
-    assert!(layout_mini_notes(&[], 1000).is_empty());
-    assert!(layout_mini_notes(&[note(60, 0, BEAT)], 0).is_empty());
+    assert_eq!(layout_mini_notes(&[], 1000), []);
+    assert_eq!(layout_mini_notes(&[note(60, 0, BEAT)], 0), []);
 }
 
 #[test]
@@ -225,7 +231,10 @@ fn mini_notes_map_ticks_to_lane_fractions_with_high_pitches_on_top() {
 #[test]
 fn mini_notes_stay_inside_the_lane_and_clip_at_the_end() {
     let total = BEAT * 4;
-    let out = layout_mini_notes(&[note(60, BEAT * 3, BEAT * 4), note(61, total + 5, BEAT), note(62, 0, BEAT)], total);
+    let out = layout_mini_notes(
+        &[note(60, BEAT * 3, BEAT * 4), note(61, total + 5, BEAT), note(62, 0, BEAT)],
+        total,
+    );
     assert_eq!(out.len(), 2);
     for m in out {
         assert!(m.x + m.w <= 1.0 + 1e-9 && m.y >= -1e-9 && m.y + m.h <= 1.0 + 1e-9);
@@ -246,7 +255,7 @@ fn nudges_within_bounds_and_bar_lines_divide_the_lane() {
     assert_eq!(nudge_index(2, 1, 3), None);
     assert_eq!(nudge_index(5, 1, 3), None);
     assert_eq!(bar_lines(4), [0.25, 0.5, 0.75]);
-    assert!(bar_lines(1).is_empty());
+    assert_eq!(bar_lines(1), [0.0; 0]);
     assert!(ADD_DISABLED_REASON.contains('8'));
 }
 
@@ -261,4 +270,3 @@ fn typed_fader_values_parse_and_clamp() {
     assert_eq!(format_db(-6.0), "−6.0 dB");
     assert_eq!(format_db(-60.0), "−∞ dB");
 }
-

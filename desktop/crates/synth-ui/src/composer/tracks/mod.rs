@@ -7,8 +7,8 @@
 //! Widgets are keyed by track id, so a moved row keeps keyboard focus on the button just used.
 
 use egui::{
-    Button, Color32, CornerRadius, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    WidgetInfo, Role, pos2,
+    Button, Color32, CornerRadius, Id, Key, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    Vec2, WidgetInfo, pos2,
 };
 use synth_core::contracts::{MAX_TRACKS, Note, Project, Track};
 
@@ -116,8 +116,8 @@ pub fn bar_lines(length_bars: u32) -> Vec<f64> {
 
 /// Index a track moves to when nudged one place up (-1) or down (+1), or `None` at the ends.
 pub fn nudge_index(index: usize, direction: isize, count: usize) -> Option<isize> {
-    let to = index as isize + direction;
-    (index < count && to >= 0 && (to as usize) < count).then_some(to)
+    let to = index.cast_signed() + direction;
+    (index < count && to >= 0 && to.cast_unsigned() < count).then_some(to)
 }
 
 pub fn can_add_track(count: usize) -> bool {
@@ -137,7 +137,14 @@ fn count_notes(n: usize) -> String {
 
 /// A one-line field that shows `current` and returns the typed text on Enter or when focus leaves,
 /// and reverts on Escape (the `NameField` of `TrackRow.tsx`). The draft lives in egui memory.
-pub(crate) fn commit_field(ui: &mut Ui, id: Id, current: &str, label: &str, width: f32, max: usize) -> Option<String> {
+pub(crate) fn commit_field(
+    ui: &mut Ui,
+    id: Id,
+    current: &str,
+    label: &str,
+    width: f32,
+    max: usize,
+) -> Option<String> {
     let draft_id = id.with("draft");
     let mut text: String = ui.data(|d| d.get_temp(draft_id)).unwrap_or_else(|| current.to_owned());
     let response = ui
@@ -158,7 +165,13 @@ pub(crate) fn commit_field(ui: &mut Ui, id: Id, current: &str, label: &str, widt
 }
 
 /// A button that reports a pressed state (`aria-pressed`).
-pub(crate) fn toggle_button(ui: &mut Ui, text: impl Into<egui::WidgetText>, on: bool, label: &str, tip: &str) -> bool {
+pub(crate) fn toggle_button(
+    ui: &mut Ui,
+    text: impl Into<egui::WidgetText>,
+    on: bool,
+    label: &str,
+    tip: &str,
+) -> bool {
     let response = ui.add(Button::new(text).selected(on)).on_hover_text(tip);
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, label));
@@ -208,31 +221,72 @@ fn paint_icon(painter: &egui::Painter, icon: Icon, c: egui::Pos2, colour: Color3
     let stroke = Stroke::new(1.6, colour);
     let tri = |pts: Vec<egui::Pos2>| Shape::convex_polygon(pts, colour, Stroke::NONE);
     match icon {
-        Icon::Up => _ = painter.add(tri(vec![c + Vec2::new(0.0, -s), c + Vec2::new(s, s * 0.6), c + Vec2::new(-s, s * 0.6)])),
-        Icon::Down => _ = painter.add(tri(vec![c + Vec2::new(-s, -s * 0.6), c + Vec2::new(s, -s * 0.6), c + Vec2::new(0.0, s)])),
+        Icon::Up => {
+            painter.add(tri(vec![
+                c + Vec2::new(0.0, -s),
+                c + Vec2::new(s, s * 0.6),
+                c + Vec2::new(-s, s * 0.6),
+            ]));
+        }
+        Icon::Down => {
+            painter.add(tri(vec![
+                c + Vec2::new(-s, -s * 0.6),
+                c + Vec2::new(s, -s * 0.6),
+                c + Vec2::new(0.0, s),
+            ]));
+        }
         Icon::Duplicate => {
-            painter.rect_stroke(Rect::from_center_size(c + Vec2::splat(-1.5), Vec2::splat(7.0)), 1, stroke, StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_center_size(c + Vec2::splat(1.5), Vec2::splat(7.0)), 1, stroke, StrokeKind::Middle);
+            painter.rect_stroke(
+                Rect::from_center_size(c + Vec2::splat(-1.5), Vec2::splat(7.0)),
+                1,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_center_size(c + Vec2::splat(1.5), Vec2::splat(7.0)),
+                1,
+                stroke,
+                StrokeKind::Middle,
+            );
         }
         Icon::Delete => {
             painter.line_segment([c + Vec2::new(-s, -s), c + Vec2::new(s, s)], stroke);
             painter.line_segment([c + Vec2::new(-s, s), c + Vec2::new(s, -s)], stroke);
         }
         Icon::Home => {
-            painter.rect_filled(Rect::from_min_size(c + Vec2::new(-s, -s), Vec2::new(2.0, 2.0 * s)), 0, colour);
+            painter.rect_filled(
+                Rect::from_min_size(c + Vec2::new(-s, -s), Vec2::new(2.0, 2.0 * s)),
+                0,
+                colour,
+            );
             painter.add(tri(vec![c + Vec2::new(s, -s), c + Vec2::new(s, s), c + Vec2::new(-s + 3.0, 0.0)]));
         }
-        Icon::Play => _ = painter.add(tri(vec![c + Vec2::new(-s * 0.8, -s), c + Vec2::new(s, 0.0), c + Vec2::new(-s * 0.8, s)])),
+        Icon::Play => {
+            painter.add(tri(vec![
+                c + Vec2::new(-s * 0.8, -s),
+                c + Vec2::new(s, 0.0),
+                c + Vec2::new(-s * 0.8, s),
+            ]));
+        }
         Icon::Stop => {
             painter.rect_filled(Rect::from_center_size(c, Vec2::splat(2.0 * s)), 1, colour);
         }
         Icon::Loop => {
             painter.circle_stroke(c, s, stroke);
-            painter.add(tri(vec![c + Vec2::new(s - 3.0, -s - 3.0), c + Vec2::new(s + 3.0, -s), c + Vec2::new(s - 3.0, -s + 3.0)]));
+            painter.add(tri(vec![
+                c + Vec2::new(s - 3.0, -s - 3.0),
+                c + Vec2::new(s + 3.0, -s),
+                c + Vec2::new(s - 3.0, -s + 3.0),
+            ]));
         }
         Icon::Metronome => {
             painter.add(Shape::convex_polygon(
-                vec![c + Vec2::new(-2.0, -s), c + Vec2::new(2.0, -s), c + Vec2::new(s, s), c + Vec2::new(-s, s)],
+                vec![
+                    c + Vec2::new(-2.0, -s),
+                    c + Vec2::new(2.0, -s),
+                    c + Vec2::new(s, s),
+                    c + Vec2::new(-s, s),
+                ],
                 Color32::TRANSPARENT,
                 stroke,
             ));
@@ -293,10 +347,20 @@ fn track_row(
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
             ui.painter().rect_filled(rect.shrink(3.0), CornerRadius::same(3), colour);
             if selected {
-                ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, p.text), StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(4),
+                    Stroke::new(2.0, p.text),
+                    StrokeKind::Inside,
+                );
             }
             if response.has_focus() {
-                ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(4), Stroke::new(2.0, p.focus), StrokeKind::Outside);
+                ui.painter().rect_stroke(
+                    rect.expand(1.0),
+                    CornerRadius::same(4),
+                    Stroke::new(2.0, p.focus),
+                    StrokeKind::Outside,
+                );
             }
             let label = format!("Select {name}");
             response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
@@ -305,7 +369,14 @@ fn track_row(
             }
 
             // Name.
-            if let Some(typed) = commit_field(ui, ui.scope_id().with("name"), name, &format!("Name of {name}"), 110.0, NAME_MAX_CHARS) {
+            if let Some(typed) = commit_field(
+                ui,
+                ui.scope_id().with("name"),
+                name,
+                &format!("Name of {name}"),
+                110.0,
+                NAME_MAX_CHARS,
+            ) {
                 let trimmed = typed.trim();
                 if !trimmed.is_empty() && trimmed != name {
                     actions.push(TrackAction::RenameTrack { id: id.clone(), name: trimmed.to_owned() });
@@ -365,7 +436,8 @@ fn fader(ui: &mut Ui, track: &Track, actions: &mut Vec<TrackAction>) {
         actions.push(TrackAction::SetTrackVolume { id: track.id.clone(), db });
     }
     let shown = format_db(track.volume_db);
-    if let Some(typed) = commit_field(ui, ui.scope_id().with("volume"), &shown, &format!("{label} value"), 56.0, 12)
+    if let Some(typed) =
+        commit_field(ui, ui.scope_id().with("volume"), &shown, &format!("{label} value"), 56.0, 12)
         && typed != shown
         && let Some(db) = parse_db(&typed)
     {
@@ -400,7 +472,10 @@ fn overview(ui: &mut Ui, project: &Project, track: &Track, selected: bool, colou
         painter.rect_filled(rect, CornerRadius::same(theme::radius::SMALL), p.surface);
         for x in bar_lines(project.length_bars) {
             let x = rect.left() + x as f32 * rect.width();
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, p.border.gamma_multiply(0.35)));
+            painter.line_segment(
+                [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                Stroke::new(1.0, p.border.gamma_multiply(0.35)),
+            );
         }
         for m in layout_mini_notes(&track.notes, total) {
             let min = pos2(rect.left() + m.x as f32 * rect.width(), rect.top() + m.y as f32 * rect.height());
@@ -416,8 +491,12 @@ fn overview(ui: &mut Ui, project: &Project, track: &Track, selected: bool, colou
         };
         painter.rect_stroke(rect, CornerRadius::same(theme::radius::SMALL), stroke, StrokeKind::Inside);
     }
-    let label =
-        format!("Select {}: {} over {} bars", track.name, count_notes(track.notes.len()), project.length_bars);
+    let label = format!(
+        "Select {}: {} over {} bars",
+        track.name,
+        count_notes(track.notes.len()),
+        project.length_bars
+    );
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
     response.clicked()
 }
