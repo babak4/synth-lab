@@ -5,8 +5,11 @@
 //! Each frame: the keyboard player reads the note keys before any widget, the shell draws, the
 //! player then takes the arrows and Esc no widget claimed, panel and preset edits go to the
 //! [`Editor`], and note events go to the bus (the notes store listens) and, through the note
-//! router, to the selected track's engine. A note key or an on-screen key starts audio when it is
-//! off, as a key press did in the browser.
+//! router, to the engines. A note key or an on-screen key starts audio when it is off, as a key
+//! press did in the browser.
+//!
+//! No frame is drawn while the window is minimised or covered, so what must go on then is in
+//! [`SynthLabApp::background`] (eframe's `logic`); the sequencer is fed by its own thread.
 //!
 //! Help (R6): the drawer draws from the embedded help content and the help and "Try this" stores.
 //! `?` opens help for the focused control (or the index), a help button opens its entry, and Esc
@@ -17,20 +20,20 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, Ui};
-use synth_audio::{Controller, Host, SeqTransport};
+use synth_audio::{Controller, Feeder, Host, SeqTransport};
 use synth_content::HelpContent;
 use synth_core::contracts::{
-    AppEvent, AudioHost, EventBus, NoteSource, Project, Seconds, SynthEngine, VoiceState,
+    AppEvent, AudioHost, EventBus, HostError, NoteSource, Seconds, SynthEngine, VoiceState,
 };
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
     AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, Persistence, PresetStore,
-    ProjectFileStore, ProjectStore, TabStore, TransportStore, TryThisStore,
+    ProjectFileStore, TabStore, TransportStore, TryThisStore,
 };
 use synth_ui::composer::piano_roll::{self, PianoRollAction, PianoRollModel, PianoRollState};
 use synth_ui::composer::tracks::{self, TrackAction};
@@ -44,9 +47,12 @@ use synth_ui::shell::{self, AudioStatus, MenuCommand, ShellAction, ShellModel, S
 use synth_ui::synth::{self, PanelOutput, SectionExtras};
 use synth_ui::visualisers::{self, EnvKind, OutputInput};
 
-use crate::note_router;
+use crate::note_router::NoteRouter;
 use crate::settings::{self, Settings};
 use crate::track_engines::TrackEngines;
+
+/// How often a hidden window is asked to run `logic` while something is going on.
+const HIDDEN_TICK: Duration = Duration::from_millis(100);
 
 pub struct SynthLabApp {
     data_dir: Option<PathBuf>,
@@ -71,9 +77,12 @@ pub struct SynthLabApp {
     notes: Rc<RefCell<NotesStore>>,
     host: Host,
     engines: TrackEngines,
+    router: NoteRouter,
     transport: TransportStore,
     /// The app's handle on the transport driver the transport store owns.
     seq: SeqTransport,
+    /// The thread that keeps the sequencer fed; stopped when the app is dropped.
+    _feeder: Feeder,
     piano: PianoRollState,
     /// Why audio could not start, shown in the top bar until it starts.
     audio_error: Option<String>,
@@ -101,9 +110,9 @@ impl SynthLabApp {
         presets.init();
         // The autosaved project comes back before anything depends on its tracks.
         let mut persistence = Persistence::new(&presets_dir);
-        let mut restored = ProjectStore::new(Project::default());
-        persistence.restore(&mut restored, Instant::now());
-        let editor = Editor::new(restored.project().clone());
+        let mut editor = Editor::default();
+        persistence.restore(&mut editor.project, Instant::now());
+        editor.sync(); // loads the restored patch; undo starts empty
         persistence.start(&editor.project);
         let project_file = ProjectFileStore::new(&editor.project);
         let mut bus = EventBus::new();
@@ -114,6 +123,7 @@ impl SynthLabApp {
         let seq = SeqTransport::new(std::sync::Arc::clone(&controller));
         let mut transport = TransportStore::new();
         let _ = transport.attach_driver(Box::new(seq.clone()));
+        let feeder = seq.spawn_feeder();
         let tabs = TabStore::new(saved.tab.as_deref());
         let saved_tab = tabs.revision();
         let mut app = SynthLabApp {
@@ -136,8 +146,10 @@ impl SynthLabApp {
             notes,
             host: Host::new(std::sync::Arc::clone(&controller)),
             engines: TrackEngines::new(controller),
+            router: NoteRouter::default(),
             transport,
             seq,
+            _feeder: feeder,
             piano: PianoRollState::default(),
             audio_error: None,
             master_db: None,
@@ -349,12 +361,19 @@ impl SynthLabApp {
             return;
         }
         self.app.set_audio(AudioState::Starting);
-        match self.host.start() {
+        let result = self.host.start();
+        self.audio_started(result);
+    }
+
+    /// What opening the device came to.
+    fn audio_started(&mut self, result: Result<(), HostError>) {
+        match result {
             Ok(()) => {
                 self.app.set_audio(AudioState::On);
                 self.audio_error = None;
             }
             Err(e) => {
+                self.transport.stop();
                 self.app.set_audio(AudioState::Off);
                 self.audio_error = Some(e.to_string());
             }
@@ -364,18 +383,20 @@ impl SynthLabApp {
     fn stop_audio(&mut self) {
         let now = self.host.current_time();
         self.dispatch(vec![AppEvent::Panic { audio_time: now }]);
+        // As the web app does when audio goes off. Its events reach the bus on the next frame.
+        self.transport.stop();
         if let Err(e) = self.host.stop() {
             self.audio_error = Some(e.to_string());
         }
         self.app.set_audio(AudioState::Off);
     }
 
-    /// Sends note events to the bus and the selected engine.
+    /// Sends note events to the bus and, through the router, to the engines.
     fn dispatch(&mut self, events: Vec<AppEvent>) {
+        self.router.forget_missing(&mut self.engines);
+        let selected = self.engines.selected_id().map(str::to_owned);
         for event in events {
-            if let Some(engine) = self.engines.selected_mut() {
-                note_router::route(&event, engine);
-            }
+            self.router.route(&event, selected.as_deref(), &mut self.engines);
             self.bus.emit(&event);
         }
     }
@@ -413,6 +434,10 @@ impl SynthLabApp {
 }
 
 impl eframe::App for SynthLabApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
@@ -425,6 +450,37 @@ impl eframe::App for SynthLabApp {
 }
 
 impl SynthLabApp {
+    /// What must go on while no frame is drawn. eframe calls this before every frame too, so
+    /// everything here is safe to do twice.
+    fn background(&mut self, ctx: &egui::Context) {
+        let now = self.host.current_time();
+        // The ui input is that of the last frame when hidden; the window state is current.
+        let away = ctx.input(|i| !i.raw.focused || i.viewport().visible() == Some(false));
+        let mut events = Vec::new();
+        if away {
+            // The key-up would not be seen until the window is back.
+            events = self.player.release_all(now);
+            for PianoRollAction::Audition { pitch, on } in self.piano.release_all() {
+                events.push(self.audition(pitch, on, now));
+            }
+        }
+        self.try_this.tick(now);
+        self.sync_audio();
+        events.extend(self.try_this.take_events());
+        events.extend(self.transport.take_events());
+        self.dispatch(events);
+        self.sync_project(ctx);
+        self.keep_ticking(ctx);
+    }
+
+    /// A hidden window only runs `logic` when a repaint is asked for: the song end and the demo
+    /// note of "Try this" need one.
+    fn keep_ticking(&self, ctx: &egui::Context) {
+        if self.transport.is_running() || self.try_this.sounding() {
+            ctx.request_repaint_after(HIDDEN_TICK);
+        }
+    }
+
     /// One frame of the whole app.
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -527,6 +583,7 @@ impl SynthLabApp {
         self.dispatch(events);
         self.save_settings();
         self.sync_project(&ctx);
+        self.keep_ticking(&ctx);
         self.return_help_focus(&ctx, help_was_open, focused);
     }
 }
@@ -652,6 +709,8 @@ impl SectionExtras for Plots<'_> {
 mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+    use synth_audio::graph::AudioGraph;
+    use synth_core::contracts::{EventKind, HostError, Project, TransportState};
 
     use super::*;
 
@@ -661,7 +720,10 @@ mod tests {
         dir
     }
 
-    fn harness(app: SynthLabApp) -> Harness<'static, SynthLabApp> {
+    /// No test may open an audio device: marking audio as on makes `start_audio` return at once.
+    /// Tests that need sound rendered connect a graph to the host's controller instead.
+    fn harness(mut app: SynthLabApp) -> Harness<'static, SynthLabApp> {
+        app.app.set_audio(AudioState::On);
         Harness::builder()
             .with_size(shell::DEFAULT_WINDOW_SIZE)
             .build_ui_state(|ui, app: &mut SynthLabApp| app.frame(ui), app)
@@ -880,6 +942,234 @@ mod tests {
         h.get_by_label("Undo").click_accesskit();
         h.run_steps(2);
         assert_eq!(h.state().editor.patch.patch(), &before);
+        assert_eq!(h.state().notes.borrow().held_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app with a graph connected in place of a device, ready to render.
+    fn rendering(tag: &str) -> (Harness<'static, SynthLabApp>, AudioGraph, PathBuf) {
+        let dir = temp_dir(tag);
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        let graph = h.state().host.controller().connect(48_000.0);
+        h.input_mut().focused = true;
+        h.run_steps(2);
+        (h, graph, dir)
+    }
+
+    fn render(graph: &mut AudioGraph, seconds: f64) {
+        let mut buf = vec![0.0f32; 512];
+        for _ in 0..(seconds * 48_000.0 / 256.0) as usize {
+            graph.render(&mut buf, 2);
+        }
+    }
+
+    fn selected(h: &Harness<'_, SynthLabApp>) -> String {
+        h.state().editor.project.selected_track_id().to_owned()
+    }
+
+    /// How many voices the track's engine has sounding.
+    fn voices(h: &Harness<'_, SynthLabApp>, track: &str) -> usize {
+        let slots = h.state().engines.slots();
+        let slot = slots.iter().find(|s| s.0 == track).unwrap().1;
+        h.state().host.controller().voice_states(slot).len()
+    }
+
+    /// Adds a track, which also selects it.
+    fn add_track(h: &mut Harness<'_, SynthLabApp>) -> String {
+        h.state_mut().editor.project.add_track();
+        h.run_steps(2);
+        selected(h)
+    }
+
+    fn note(h: &mut Harness<'_, SynthLabApp>, pitch: u8, on: bool) {
+        let (source, audio_time, track_id) = (NoteSource::Keyboard, Seconds(0.0), None);
+        let event = if on {
+            AppEvent::NoteOn { pitch, velocity: 100, source, audio_time, track_id }
+        } else {
+            AppEvent::NoteOff { pitch, source, audio_time, track_id }
+        };
+        h.state_mut().dispatch(vec![event]);
+    }
+
+    fn pedal(h: &mut Harness<'_, SynthLabApp>, down: bool) {
+        let event = AppEvent::Sustain { down, source: NoteSource::Keyboard, audio_time: Seconds(0.0) };
+        h.state_mut().dispatch(vec![event]);
+    }
+
+    #[test]
+    fn a_key_held_across_a_track_switch_is_released_on_the_track_it_started_on() {
+        let (mut h, mut g, dir) = rendering("app-switch-key");
+        let first = selected(&h);
+        key(&mut h, egui::Key::Z, true);
+        render(&mut g, 0.2);
+        assert_eq!(voices(&h, &first), 1);
+        add_track(&mut h);
+        key(&mut h, egui::Key::Z, false);
+        render(&mut g, 5.0);
+        assert_eq!(voices(&h, &first), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sustain_follows_a_track_switch_and_lifting_it_releases_both_tracks() {
+        let (mut h, mut g, dir) = rendering("app-switch-sustain");
+        let first = selected(&h);
+        pedal(&mut h, true);
+        note(&mut h, 60, true);
+        render(&mut g, 0.1);
+        let second = add_track(&mut h);
+        note(&mut h, 60, false);
+        note(&mut h, 64, true);
+        note(&mut h, 64, false);
+        render(&mut g, 0.3);
+        assert_eq!(voices(&h, &second), 1, "the pedal holds notes on the new track too");
+        pedal(&mut h, false);
+        render(&mut g, 5.0);
+        assert_eq!((voices(&h, &first), voices(&h, &second)), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn esc_after_a_track_switch_silences_every_track_and_lifts_the_pedal() {
+        let (mut h, mut g, dir) = rendering("app-switch-esc");
+        let first = selected(&h);
+        pedal(&mut h, true);
+        key(&mut h, egui::Key::Z, true);
+        render(&mut g, 0.2);
+        add_track(&mut h);
+        key(&mut h, egui::Key::Escape, true);
+        render(&mut g, 1.0);
+        assert_eq!(voices(&h, &first), 0);
+        // The first track's pedal was lifted with the panic: a new note there is not held.
+        h.state_mut().editor.project.select_track(&first);
+        h.run_steps(2);
+        note(&mut h, 60, true);
+        note(&mut h, 60, false);
+        render(&mut g, 5.0);
+        assert_eq!(voices(&h, &first), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_and_sustain_of_a_removed_track_are_forgotten() {
+        let (mut h, mut g, dir) = rendering("app-switch-removed");
+        let first = selected(&h);
+        let second = add_track(&mut h);
+        pedal(&mut h, true);
+        note(&mut h, 60, true);
+        render(&mut g, 0.1);
+        h.state_mut().editor.project.remove_track(&second);
+        h.run_steps(2);
+        note(&mut h, 60, false);
+        note(&mut h, 60, true);
+        note(&mut h, 60, false);
+        pedal(&mut h, false);
+        render(&mut g, 5.0);
+        assert_eq!(voices(&h, &first), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retriggering_a_held_note_on_another_track_releases_the_first() {
+        let (mut h, mut g, dir) = rendering("app-switch-retrigger");
+        let first = selected(&h);
+        note(&mut h, 60, true);
+        render(&mut g, 0.1);
+        let second = add_track(&mut h);
+        note(&mut h, 60, true);
+        render(&mut g, 5.0);
+        assert_eq!((voices(&h, &first), voices(&h, &second)), (0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_edit_after_a_restore_is_saved() {
+        let dir = temp_dir("app-resave");
+        for tempo in [97.0, 150.0] {
+            let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+            h.run_steps(2);
+            h.state_mut().editor.project.set_tempo(tempo);
+            h.run_steps(2);
+            let app = h.state_mut();
+            app.persistence.flush(&app.editor.project, Instant::now());
+        }
+        let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        assert_eq!(h.state().editor.project.project().tempo, 150.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The transport states the bus has carried.
+    fn transport_log(h: &mut Harness<'_, SynthLabApp>) -> Rc<RefCell<Vec<TransportState>>> {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&log);
+        h.state_mut().bus.on(EventKind::Transport, move |e| {
+            if let AppEvent::Transport { state } = e {
+                sink.borrow_mut().push(*state);
+            }
+        });
+        log
+    }
+
+    #[test]
+    fn turning_audio_off_stops_the_transport() {
+        let (mut h, _g, dir) = rendering("app-audio-off");
+        let log = transport_log(&mut h);
+        key(&mut h, egui::Key::Space, true);
+        assert!(h.state().transport.is_running());
+        h.state_mut().stop_audio();
+        assert!(!h.state().transport.is_running());
+        h.run_steps(2);
+        assert_eq!(*log.borrow(), [TransportState::Playing, TransportState::Stopped]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_audio_start_stops_the_transport() {
+        let (mut h, _g, dir) = rendering("app-audio-fail");
+        let log = transport_log(&mut h);
+        key(&mut h, egui::Key::Space, true);
+        h.state_mut().audio_started(Err(HostError("no audio output device".into())));
+        assert_eq!(h.state().app.audio(), AudioState::Off);
+        assert!(!h.state().transport.is_running());
+        // Not `run_steps`: a key or click could try the real device now that audio is off.
+        h.step();
+        assert_eq!(*log.borrow(), [TransportState::Playing, TransportState::Stopped]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One pass as eframe runs it for a minimised window: `logic` only, no ui.
+    fn hidden_pass(h: &mut Harness<'_, SynthLabApp>) {
+        let mut input = egui::RawInput { focused: false, ..egui::RawInput::default() };
+        let viewport = input.viewports.entry(input.viewport_id).or_default();
+        viewport.minimized = Some(true);
+        viewport.focused = Some(false);
+        let ctx = h.ctx.clone();
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut frame));
+    }
+
+    #[test]
+    fn a_hidden_window_still_autosaves() {
+        let dir = temp_dir("app-hidden-save");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        hidden_pass(&mut h);
+        std::thread::sleep(synth_state::persistence::AUTOSAVE_DEBOUNCE);
+        hidden_pass(&mut h);
+        assert_eq!(synth_state::persistence::read_saved(&dir).unwrap().tempo, 97.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn minimising_the_window_releases_a_held_key() {
+        let (mut h, mut g, dir) = rendering("app-hidden-key");
+        let first = selected(&h);
+        key(&mut h, egui::Key::Z, true);
+        render(&mut g, 0.2);
+        hidden_pass(&mut h);
+        render(&mut g, 5.0);
+        assert_eq!(voices(&h, &first), 0);
         assert_eq!(h.state().notes.borrow().held_count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

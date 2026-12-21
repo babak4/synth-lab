@@ -8,12 +8,17 @@
 //! state behind a `Mutex` is fine.
 //!
 //! It is a cheap handle (`Clone`): one clone goes into the `TransportStore` as its
-//! `Box<dyn TransportDriver>`, the app keeps another to call, once per UI frame,
-//! [`SeqTransport::update`] (project and track slots) and [`SeqTransport::pump`] (feeds events
-//! [`LOOKAHEAD_S`](synth_dsp::sequencer::LOOKAHEAD_S) ahead and reports `Playing` / `Ended`).
-//! A UI frame is far shorter than the lookahead, so the audio side never runs dry.
+//! `Box<dyn TransportDriver>`, the app keeps another to call [`SeqTransport::update`] (project and
+//! track slots). [`SeqTransport::pump`] feeds events
+//! [`LOOKAHEAD_S`](synth_dsp::sequencer::LOOKAHEAD_S) ahead and reports `Playing` / `Ended`. UI
+//! frames stop while the window is hidden, so a thread of its own calls it
+//! ([`SeqTransport::spawn_feeder`]) every [`FEED_EVERY`], far shorter than the lookahead, and the
+//! audio side never runs dry.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use synth_core::contracts::{ListenerId, Project, SampleTime, Seconds, Ticks, TrackSlot};
 use synth_core::sequencer_plan::{PlanStart, SequencerPlan};
@@ -22,6 +27,9 @@ use synth_dsp::sequencer::{START_LEAD_S, SequencerFeed};
 
 use crate::bridge::Controller;
 use crate::shared::Shared;
+
+/// How often the feeder thread pumps while playing.
+pub const FEED_EVERY: Duration = Duration::from_millis(10);
 
 struct Inner {
     controller: Arc<Controller>,
@@ -44,6 +52,31 @@ struct Inner {
 #[derive(Clone)]
 pub struct SeqTransport {
     inner: Arc<Mutex<Inner>>,
+    /// Signalled (with `inner`) when a plan begins or the feeder is told to stop.
+    wake: Arc<Condvar>,
+}
+
+/// The running feeder thread (see [`SeqTransport::spawn_feeder`]). Dropping it stops and joins
+/// the thread.
+#[derive(Debug)]
+pub struct Feeder {
+    transport: SeqTransport,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Feeder {
+    fn drop(&mut self) {
+        {
+            // Under the lock, so the thread cannot be between its check and its wait.
+            let _inner = self.transport.lock();
+            self.stop.store(true, Ordering::Relaxed);
+            self.transport.wake.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl std::fmt::Debug for SeqTransport {
@@ -61,6 +94,7 @@ impl SeqTransport {
     pub fn new(controller: Arc<Controller>) -> Self {
         let sample_rate = controller.sample_rate();
         SeqTransport {
+            wake: Arc::default(),
             inner: Arc::new(Mutex::new(Inner {
                 controller,
                 feed: SequencerFeed::new(sample_rate),
@@ -94,6 +128,32 @@ impl SeqTransport {
         }
     }
 
+    /// Starts a thread that pumps while a plan runs and sleeps while stopped, until the returned
+    /// guard is dropped.
+    pub fn spawn_feeder(&self) -> Feeder {
+        let transport = self.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("synth-seq-feeder".into())
+            .spawn(move || transport.feed_until(&stopped))
+            .expect("could not start the sequencer feeder thread");
+        Feeder { transport: self.clone(), stop, thread: Some(thread) }
+    }
+
+    fn feed_until(&self, stop: &AtomicBool) {
+        let mut inner = self.lock();
+        while !stop.load(Ordering::Relaxed) {
+            inner = if inner.feed.playing() {
+                inner.pump();
+                let waited = self.wake.wait_timeout(inner, FEED_EVERY);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            } else {
+                self.wake.wait(inner).unwrap_or_else(PoisonError::into_inner)
+            };
+        }
+    }
+
     /// Whether metronome clicks play along with the song (the transport store's switch).
     pub fn set_metronome(&self, on: bool) {
         self.lock().metronome = on;
@@ -105,53 +165,59 @@ impl SeqTransport {
     }
 
     /// One control-side pass: hand the audio side everything due within the lookahead, then report
-    /// the end of the count-in (`Playing`) and the song end (`Ended`) to the listeners. Call it once
-    /// per UI frame. Listeners run under the driver's lock, so they must not call back into it
-    /// (the transport store's listener only queues the event).
+    /// the end of the count-in (`Playing`) and the song end (`Ended`) to the listeners. Safe to
+    /// call from any thread. Listeners run under the driver's lock, so they must not call back
+    /// into it (the transport store's listener only queues the event).
     pub fn pump(&self) {
-        let mut guard = self.lock();
-        let inner = &mut *guard;
-        if !inner.feed.playing() {
+        self.lock().pump();
+    }
+}
+
+impl Inner {
+    fn pump(&mut self) {
+        if !self.feed.playing() {
             return;
         }
-        let graph = inner.controller.shared();
-        let same_graph = match (&graph, &inner.graph) {
+        let graph = self.controller.shared();
+        let same_graph = match (&graph, &self.graph) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if !same_graph {
-            // A new device: its clock and queues start afresh, so start again where we were.
-            let at = inner.last_tick;
-            inner.begin(at, false);
+            // A new device: its clock and queues start afresh, so start again where we were, with
+            // the whole count-in if it had not finished.
+            if self.in_count_in {
+                self.begin(self.from_tick, true);
+            } else {
+                self.begin(self.last_tick, false);
+            }
             return;
         }
-        inner.feed_ahead();
-        let now = inner.now_frame();
-        let tempo = inner.project.tempo;
-        let Some(head) = inner.feed.playhead(now, tempo) else { return };
-        inner.last_tick = head.tick;
+        self.feed_ahead();
+        let now = self.now_frame();
+        let tempo = self.project.tempo;
+        let Some(head) = self.feed.playhead(now, tempo) else { return };
+        self.last_tick = head.tick;
         let mut events = Vec::new();
-        if inner.in_count_in && !head.count_in {
-            inner.in_count_in = false;
+        if self.in_count_in && !head.count_in {
+            self.in_count_in = false;
             events.push(DriverEvent::Playing);
         }
-        if inner.feed.finished_at(now) {
+        if self.feed.finished_at(now) {
             // The plan released every note at the song end; nothing is left to silence.
-            inner.feed.set_plan(None);
-            inner.from_tick = 0.0;
-            inner.last_tick = 0.0;
+            self.feed.set_plan(None);
+            self.from_tick = 0.0;
+            self.last_tick = 0.0;
             events.push(DriverEvent::Ended);
         }
         for e in events {
-            for (_, listener) in &mut inner.listeners {
+            for (_, listener) in &mut self.listeners {
                 listener(e);
             }
         }
     }
-}
 
-impl Inner {
     fn now_frame(&self) -> SampleTime {
         SampleTime(self.controller.shared().map_or(0, |s| s.frames()))
     }
@@ -197,6 +263,7 @@ impl TransportDriver for SeqTransport {
             inner.silence();
         }
         inner.begin(from_tick.0 as f64, count_in);
+        self.wake.notify_all();
     }
 
     fn seek(&mut self, tick: Ticks) {
@@ -206,6 +273,7 @@ impl TransportDriver for SeqTransport {
         }
         inner.silence();
         inner.begin(tick.0 as f64, false);
+        self.wake.notify_all();
     }
 
     fn stop(&mut self) {
