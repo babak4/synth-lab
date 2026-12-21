@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use synth_audio::{Controller, RealEngine, RealTrackMixer};
-use synth_core::contracts::{Patch, Project, SynthEngine, TrackMixer};
+use synth_core::contracts::{Patch, Project, SynthEngine, TrackMixer, TrackSlot};
 use synth_state::{EngineBinding, PatchStore};
 
 #[derive(Debug)]
@@ -123,6 +123,11 @@ impl TrackEngines {
         }
     }
 
+    /// Track id to engine slot for every track that has an engine (for the transport driver).
+    pub fn slots(&self) -> Vec<(String, TrackSlot)> {
+        self.mixer.slots()
+    }
+
     /// The selected track's engine: what the keyboard and the screen keyboard play.
     pub fn selected_mut(&mut self) -> Option<&mut RealEngine> {
         let id = self.selected.as_ref()?.0.clone();
@@ -174,6 +179,21 @@ mod tests {
         engines.sync(editor.project.project(), editor.project.selected_track_id(), &editor.patch);
         assert_eq!(engines.len(), 1);
         assert!(engines.engine_mut(&first).is_none());
+    }
+
+    #[test]
+    fn slots_map_every_track_to_its_engine() {
+        let mut editor = Editor::default();
+        let mut engines = TrackEngines::new(Controller::new());
+        editor.project.add_track();
+        editor.sync();
+        engines.sync(editor.project.project(), editor.project.selected_track_id(), &editor.patch);
+        let slots = engines.slots();
+        let ids: Vec<_> = editor.project.project().tracks.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(slots.iter().map(|s| s.0.clone()).collect::<Vec<_>>(), ids);
+        for (id, slot) in &slots {
+            assert_eq!(engines.engine_mut(id).unwrap().slot(), *slot);
+        }
     }
 
     #[test]

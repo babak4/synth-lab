@@ -3,9 +3,11 @@
 //! A click is recorded in the context and read back with [`take_help_request`]; the app opens the
 //! entry in the help drawer (R6.2). Controls also record their help id while focused
 //! ([`note_focused_help`]), so the `?` key can open help for the focused control
-//! ([`focused_help_id`]), as `data-help-for` did in the JS app.
+//! ([`focused_help_id`]), as `data-help-for` did in the JS app. While the drawer shows an entry
+//! ([`set_described_help`]), the controls and sections it describes draw an outline
+//! ([`outline_if_described`]), as `.help-highlight` did.
 
-use egui::{Context, Id, Response, Role, Sense, Stroke, Ui, Vec2, Widget, WidgetInfo};
+use egui::{Context, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, Widget, WidgetInfo};
 
 use crate::theme;
 
@@ -15,6 +17,40 @@ fn request_id() -> Id {
 
 fn focused_id() -> Id {
     Id::unique("synth-ui::focused-help")
+}
+
+fn described_id() -> Id {
+    Id::unique("synth-ui::described-help")
+}
+
+/// Sets the help entry the drawer shows (`None` when it is closed or on the index), so the
+/// controls it describes outline themselves. Call it once a frame, before the panel draws.
+pub fn set_described_help(ctx: &Context, help_id: Option<&str>) {
+    ctx.data_mut(|d| {
+        if let Some(id) = help_id {
+            d.insert_temp(described_id(), id.to_owned());
+        } else {
+            d.remove::<String>(described_id());
+        }
+    });
+}
+
+/// Whether the drawer's entry describes `help_id`.
+pub fn is_described(ctx: &Context, help_id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<String>(described_id())).is_some_and(|id| id == help_id)
+}
+
+/// Outlines `rect` in the accent colour when the drawer's entry describes `help_id`.
+pub fn outline_if_described(ui: &Ui, rect: Rect, help_id: &str) {
+    if is_described(ui.ctx(), help_id) {
+        let p = theme::palette(ui.ctx());
+        ui.painter().rect_stroke(
+            rect.expand(3.0),
+            theme::radius::LARGE,
+            Stroke::new(theme::FOCUS_RING_WIDTH, p.accent),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 /// Records that the widget behind `response` explains itself with `help_id` while it has focus.

@@ -8,7 +8,8 @@
 //! queued and handed out by `take_events()`, so the caller emits them on its `EventBus`. Anything
 //! timed (autosave, undo coalescing) takes the time as an argument, so tests drive the clock.
 //!
-//! Not ported here: the piano-roll store, which comes with the piano roll (R7).
+//! The piano-roll view and editing state are in [`piano_roll`] (R7.3, R7.4); its edits go through
+//! the same [`Editor`] history as sound edits.
 
 pub mod app_store;
 pub mod editor;
@@ -17,6 +18,7 @@ pub mod history_store;
 pub mod notes_store;
 pub mod patch_store;
 pub mod persistence;
+pub mod piano_roll;
 pub mod preset_store;
 pub mod project_file_store;
 pub mod project_store;
@@ -31,6 +33,7 @@ pub use history_store::HistoryStore;
 pub use notes_store::NotesStore;
 pub use patch_store::{EngineBinding, PatchStore};
 pub use persistence::{Persistence, SaveStatus};
+pub use piano_roll::{PianoRollEdit, PianoRollView};
 pub use preset_store::{PresetStore, factory_presets};
 pub use project_file_store::ProjectFileStore;
 pub use project_store::{PatchProjectBinding, ProjectStore};

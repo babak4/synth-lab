@@ -17,21 +17,29 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use eframe::egui::{self, Key, Modifiers, Ui};
-use synth_audio::{Controller, Host};
+use synth_audio::{Controller, Host, SeqTransport};
 use synth_content::HelpContent;
-use synth_core::contracts::{AppEvent, AudioHost, EventBus, SynthEngine, VoiceState};
+use synth_core::contracts::{
+    AppEvent, AudioHost, EventBus, NoteSource, Project, Seconds, SynthEngine, VoiceState,
+};
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
-    AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, PresetStore, TabStore, TryThisStore,
+    AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, Persistence, PresetStore,
+    ProjectFileStore, ProjectStore, TabStore, TransportStore, TryThisStore,
 };
+use synth_ui::composer::piano_roll::{self, PianoRollAction, PianoRollModel, PianoRollState};
+use synth_ui::composer::tracks::{self, TrackAction};
+use synth_ui::composer::transport::{self, TransportAction, TransportModel};
 use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
 use synth_ui::presets::PresetMenu;
+use synth_ui::project_menu::{self, ProjectCommand, ProjectMenu};
 use synth_ui::shell::{self, AudioStatus, MenuCommand, ShellAction, ShellModel, ShellSlots};
 use synth_ui::synth::{self, PanelOutput, SectionExtras};
 use synth_ui::visualisers::{self, EnvKind, OutputInput};
@@ -47,14 +55,26 @@ pub struct SynthLabApp {
     editor: Editor,
     presets: PresetStore,
     preset_menu: PresetMenu,
+    project_file: ProjectFileStore,
+    project_menu: ProjectMenu,
+    /// Autosave of the working project (`project.json` in the data folder).
+    persistence: Persistence,
+    /// The window title last sent, so it is only sent when it changes.
+    title: String,
     help_content: HelpContent,
     help: HelpStore,
     try_this: TryThisStore,
+    /// The widget that had focus when help opened; it gets focus back when help closes.
+    help_opener: Option<egui::Id>,
     player: KeyboardPlayer,
     bus: EventBus,
     notes: Rc<RefCell<NotesStore>>,
     host: Host,
     engines: TrackEngines,
+    transport: TransportStore,
+    /// The app's handle on the transport driver the transport store owns.
+    seq: SeqTransport,
+    piano: PianoRollState,
     /// Why audio could not start, shown in the top bar until it starts.
     audio_error: Option<String>,
     master_db: Option<f64>,
@@ -79,28 +99,46 @@ impl SynthLabApp {
             data_dir.as_ref().map_or_else(|| std::env::temp_dir().join("synth-lab"), Clone::clone);
         let mut presets = PresetStore::new(presets_dir.join("presets"));
         presets.init();
+        // The autosaved project comes back before anything depends on its tracks.
+        let mut persistence = Persistence::new(&presets_dir);
+        let mut restored = ProjectStore::new(Project::default());
+        persistence.restore(&mut restored, Instant::now());
+        let editor = Editor::new(restored.project().clone());
+        persistence.start(&editor.project);
+        let project_file = ProjectFileStore::new(&editor.project);
         let mut bus = EventBus::new();
         let notes = Rc::new(RefCell::new(NotesStore::new()));
         // The subscriptions live as long as the bus.
         NotesStore::subscribe(&notes, &mut bus);
         let controller = Controller::new();
+        let seq = SeqTransport::new(std::sync::Arc::clone(&controller));
+        let mut transport = TransportStore::new();
+        let _ = transport.attach_driver(Box::new(seq.clone()));
         let tabs = TabStore::new(saved.tab.as_deref());
         let saved_tab = tabs.revision();
         let mut app = SynthLabApp {
             data_dir,
             tabs,
             app: AppStore::new(),
-            editor: Editor::default(),
+            editor,
             presets,
             preset_menu: PresetMenu::new(),
+            project_file,
+            project_menu: ProjectMenu::new(),
+            persistence,
+            title: String::new(),
             help_content: HelpContent::embedded(),
             help: HelpStore::new(),
             try_this: TryThisStore::new(),
+            help_opener: None,
             player: KeyboardPlayer::new(),
             bus,
             notes,
             host: Host::new(std::sync::Arc::clone(&controller)),
             engines: TrackEngines::new(controller),
+            transport,
+            seq,
+            piano: PianoRollState::default(),
             audio_error: None,
             master_db: None,
             saved_tab,
@@ -139,8 +177,98 @@ impl SynthLabApp {
                     self.start_audio();
                 }
             }
-            // Projects and settings come with R7.
-            ShellAction::Menu(_) => {}
+            ShellAction::Menu(MenuCommand::NewProject) => self.project_command(ProjectCommand::New),
+            ShellAction::Menu(MenuCommand::OpenProject) => self.project_command(ProjectCommand::Open),
+            ShellAction::Menu(MenuCommand::SaveProject) => self.project_command(ProjectCommand::Save),
+            ShellAction::Menu(MenuCommand::SaveProjectAs) => self.project_command(ProjectCommand::SaveAs),
+            // About and Settings have nothing to show yet.
+            ShellAction::Menu(MenuCommand::About | MenuCommand::Settings) => {}
+        }
+    }
+
+    fn shell_model(&self) -> ShellModel {
+        ShellModel {
+            tab: self.tabs.tab(),
+            audio: match self.app.audio() {
+                AudioState::Off => AudioStatus::Off,
+                AudioState::Starting => AudioStatus::Starting,
+                AudioState::On => AudioStatus::On,
+            },
+            help_open: self.help.is_open(),
+            can_undo: self.editor.history.can_undo(),
+            can_redo: self.editor.history.can_redo(),
+        }
+    }
+
+    /// Remembers what had focus when help opened, and gives it focus back when help closes.
+    fn return_help_focus(&mut self, ctx: &egui::Context, was_open: bool, focused: Option<egui::Id>) {
+        match (was_open, self.help.is_open()) {
+            (false, true) => self.help_opener = focused,
+            (true, false) => {
+                if let Some(id) = self.help_opener.take() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Applies what the composer zones asked for: track list edits, piano-roll audition notes (into
+    /// `events`) and transport requests, with Space and Home when no widget took them. Returns true
+    /// when audio should start (an audition note, or Play).
+    fn apply_composer(
+        &mut self,
+        ctx: &egui::Context,
+        mut out: ComposerOutput,
+        now: Seconds,
+        events: &mut Vec<AppEvent>,
+    ) -> bool {
+        let mut gesture = false;
+        if self.tabs.tab() != TabId::Composition {
+            out.piano.extend(self.piano.release_all());
+        }
+        for action in out.tracks {
+            action.apply(&mut self.editor.project);
+        }
+        for PianoRollAction::Audition { pitch, on } in out.piano {
+            gesture |= on;
+            events.push(self.audition(pitch, on, now));
+        }
+        for action in out.transport.into_iter().chain(transport::unclaimed_keys(ctx)) {
+            // Play is a user gesture: it starts audio when it is off.
+            gesture |= action == TransportAction::Toggle && !self.transport.is_running();
+            action.apply(&mut self.transport, &mut self.editor.project);
+        }
+        gesture
+    }
+
+    /// A piano-roll audition note, played on the selected track like the on-screen keyboard.
+    fn audition(&self, pitch: u8, on: bool, now: Seconds) -> AppEvent {
+        let track_id = Some(self.editor.project.selected_track_id().to_owned());
+        if on {
+            let velocity = self.app.kbd_velocity();
+            AppEvent::NoteOn { pitch, velocity, source: NoteSource::Audition, audio_time: now, track_id }
+        } else {
+            AppEvent::NoteOff { pitch, source: NoteSource::Audition, audio_time: now, track_id }
+        }
+    }
+
+    fn project_command(&mut self, command: ProjectCommand) {
+        self.project_menu.command(command, &mut self.editor.project, &mut self.project_file);
+    }
+
+    /// Autosaves the project when its timer is due, and keeps the window title (with its edited
+    /// mark) in step.
+    fn sync_project(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.persistence.update(&self.editor.project, now);
+        if let Some(deadline) = self.persistence.next_deadline() {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
+        let title = project_menu::window_title(&self.editor.project, &self.project_file);
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
     }
 
@@ -259,6 +387,10 @@ impl SynthLabApp {
         self.try_this.sync(self.editor.project.selected_track_id(), now);
         let project = self.editor.project.project();
         self.engines.sync(project, self.editor.project.selected_track_id(), &self.editor.patch);
+        self.seq.update(project, &self.engines.slots());
+        self.seq.set_metronome(self.transport.metronome());
+        self.seq.pump();
+        self.transport.pump();
         let db = self.app.master_volume_db();
         if self.master_db != Some(db) {
             self.master_db = Some(db);
@@ -287,6 +419,7 @@ impl eframe::App for SynthLabApp {
 
     fn on_exit(&mut self) {
         self.save_settings();
+        self.persistence.flush(&self.editor.project, Instant::now());
         self.engines.dispose();
     }
 }
@@ -296,34 +429,36 @@ impl SynthLabApp {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let now = self.host.current_time();
+        let help_was_open = self.help.is_open();
+        let focused = ctx.memory(egui::Memory::focused);
+        kit::set_described_help(&ctx, self.help.current().filter(|id| *id != INDEX_ID));
         let mut events = self.player.handle(&ctx, &mut self.app, now);
         self.try_this.tick(now);
         let mut gesture = self.player.take_first_gesture();
         // Preset loads land in the patch store; `sync_audio` below records them and loads the engine.
         let _ = self.preset_menu.handle_dropped_files(&ctx, &mut self.presets, &mut self.editor.patch);
+        self.project_menu.handle_dropped_files(&ctx, &mut self.editor.project, &mut self.project_file);
 
-        let model = ShellModel {
-            tab: self.tabs.tab(),
-            audio: match self.app.audio() {
-                AudioState::Off => AudioStatus::Off,
-                AudioState::Starting => AudioStatus::Starting,
-                AudioState::On => AudioStatus::On,
-            },
-            help_open: self.help.is_open(),
-            can_undo: self.editor.history.can_undo(),
-            can_redo: self.editor.history.can_redo(),
-        };
+        let model = self.shell_model();
         let (voices, lfo_phase) = self
             .engines
             .selected_mut()
             .map_or_else(|| (Vec::new(), 0.0), |e| (e.voice_states(), e.lfo_phase()));
         let params = self.editor.patch.patch().params;
         let notes = self.notes.borrow();
+        let transport_model = TransportModel::from_stores(&self.transport, &self.editor.project);
         let mut slots = Slots {
             app: &mut self.app,
             presets: &mut self.presets,
             preset_menu: &mut self.preset_menu,
-            patch: &mut self.editor.patch,
+            editor: &mut self.editor,
+            piano: &mut self.piano,
+            playhead: self.transport.is_running().then(|| self.transport.position()),
+            transport: transport_model,
+            composer: ComposerOutput::default(),
+            project_file: &mut self.project_file,
+            project_menu: &mut self.project_menu,
+            persistence: &mut self.persistence,
             host: &self.host,
             audio_error: self.audio_error.as_deref(),
             params,
@@ -353,9 +488,9 @@ impl SynthLabApp {
         slots.keyboard.live = slots.app.keyboard_live();
         drop(notes);
         let actions = shell::show(ui, &model, &mut slots);
-        let Slots { panel, zone_actions, reset_clip, help_actions, .. } = slots;
-
+        let Slots { panel, zone_actions, reset_clip, help_actions, composer, .. } = slots;
         self.help_keys(&ctx);
+        gesture |= self.apply_composer(&ctx, composer, now, &mut events);
         events.extend(self.player.handle_unclaimed(&ctx, &mut self.app, now));
         for action in zone_actions {
             match action {
@@ -388,9 +523,20 @@ impl SynthLabApp {
         }
         self.sync_audio();
         events.extend(self.try_this.take_events());
+        events.extend(self.transport.take_events());
         self.dispatch(events);
         self.save_settings();
+        self.sync_project(&ctx);
+        self.return_help_focus(&ctx, help_was_open, focused);
     }
+}
+
+/// What the composer zones (track list, piano roll, transport bar) asked for this frame.
+#[derive(Default)]
+struct ComposerOutput {
+    tracks: Vec<TrackAction>,
+    piano: Vec<PianoRollAction>,
+    transport: Vec<TransportAction>,
 }
 
 /// What the shell's zones draw from this frame, and what they asked for.
@@ -398,7 +544,15 @@ struct Slots<'a> {
     app: &'a mut AppStore,
     presets: &'a mut PresetStore,
     preset_menu: &'a mut PresetMenu,
-    patch: &'a mut synth_state::PatchStore,
+    editor: &'a mut Editor,
+    piano: &'a mut PianoRollState,
+    /// The transport position while it runs, for the piano roll's playhead.
+    playhead: Option<f64>,
+    transport: TransportModel,
+    composer: ComposerOutput,
+    project_file: &'a mut ProjectFileStore,
+    project_menu: &'a mut ProjectMenu,
+    persistence: &'a mut Persistence,
     host: &'a Host,
     audio_error: Option<&'a str>,
     params: PatchParams,
@@ -415,7 +569,9 @@ struct Slots<'a> {
 
 impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
-        let _ = self.preset_menu.show(ui, self.presets, self.patch);
+        self.project_menu.show(ui, &mut self.editor.project, self.project_file, self.persistence);
+        let _ = self.preset_menu.show(ui, self.presets, &mut self.editor.patch);
+        self.composer.transport.extend(transport::transport_bar(ui, &self.transport));
         let mut db = self.app.master_volume_db();
         if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
             self.app.set_global(ParamId::MasterVolume, db);
@@ -427,7 +583,11 @@ impl ShellSlots for Slots<'_> {
 
     fn tab_body(&mut self, ui: &mut Ui, tab: TabId) {
         if tab == TabId::Composition {
-            shell::placeholder_tab(ui, tab);
+            let project = self.editor.project.project();
+            let selected = self.editor.project.selected_track_id().to_owned();
+            self.composer.tracks.extend(tracks::track_list(ui, project, &selected));
+            let model = PianoRollModel { playhead_tick: self.playhead };
+            self.composer.piano.extend(piano_roll::piano_roll(ui, self.editor, self.piano, &model));
             return;
         }
         let mut plots =
@@ -565,6 +725,72 @@ mod tests {
     }
 
     #[test]
+    fn the_project_is_autosaved_and_comes_back_on_the_next_run() {
+        let dir = temp_dir("app-autosave");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        h.run_steps(2);
+        assert!(h.state().title.starts_with('\u{2022}'));
+        let app = h.state_mut();
+        app.persistence.flush(&app.editor.project, Instant::now());
+        drop(h);
+        let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        assert_eq!(h.state().editor.project.project().tempo, 97.0);
+        assert!(!h.state().editor.history.can_undo());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_menu_new_project_asks_before_discarding_unsaved_changes() {
+        let dir = temp_dir("app-new");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        h.state_mut().apply(&egui::Context::default(), ShellAction::Menu(MenuCommand::NewProject));
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tempo, 97.0);
+        h.get_by_label("Start new project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tempo, Project::default().tempo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_composition_tab_shows_the_tracks_piano_roll_and_transport() {
+        let dir = temp_dir("app-composer");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().tabs.select(TabId::Composition);
+        h.run_steps(3);
+        h.get_by_label("Transport");
+        h.get_by_label(piano_roll::STATUS_LABEL);
+        assert_eq!(h.state().editor.project.project().tracks.len(), 1);
+        h.get_by_label("Add track").click();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.project.project().tracks.len(), 2);
+        // The driver sees every track's engine slot.
+        h.run_steps(1);
+        assert_eq!(h.state().engines.slots().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn space_plays_and_stops_the_song() {
+        let dir = temp_dir("app-transport");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.input_mut().focused = true;
+        h.run_steps(2);
+        key(&mut h, egui::Key::Space, true);
+        key(&mut h, egui::Key::Space, false);
+        assert!(h.state().transport.is_running());
+        key(&mut h, egui::Key::Space, true);
+        key(&mut h, egui::Key::Space, false);
+        assert!(!h.state().transport.is_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn choosing_a_preset_loads_it_into_the_engine() {
         let dir = temp_dir("app-preset");
         let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
@@ -597,6 +823,27 @@ mod tests {
         h.run_steps(2);
         key(&mut h, egui::Key::Questionmark, true);
         assert_eq!(h.state().help.current(), Some("filter-cutoff"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn help_outlines_the_described_control_and_esc_returns_focus_to_it() {
+        let dir = temp_dir("app-help-focus");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().tabs.select(TabId::Shape);
+        h.run_steps(2);
+        h.get_by_label("Cutoff").focus();
+        h.run_steps(2);
+        key(&mut h, egui::Key::Questionmark, true);
+        assert_eq!(h.state().help.current(), Some("filter-cutoff"));
+        assert!(kit::is_described(&h.ctx, "filter-cutoff"));
+        assert!(!kit::is_described(&h.ctx, "filter-resonance"));
+        key(&mut h, egui::Key::Escape, true);
+        assert!(!h.state().help.is_open());
+        h.run_steps(2);
+        assert!(h.get_by_label("Cutoff").is_focused());
+        assert!(!kit::is_described(&h.ctx, "filter-cutoff"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
