@@ -20,16 +20,20 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use eframe::egui::{self, Key, Modifiers, Ui};
-use synth_audio::{Controller, Host};
+use synth_audio::{Controller, Host, SeqTransport};
 use synth_content::HelpContent;
-use synth_core::contracts::{AppEvent, AudioHost, EventBus, Project, SynthEngine, VoiceState};
+use synth_core::contracts::{
+    AppEvent, AudioHost, EventBus, NoteSource, Project, Seconds, SynthEngine, VoiceState,
+};
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
     AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, Persistence, PresetStore,
-    ProjectFileStore, ProjectStore, TabStore, TryThisStore,
+    ProjectFileStore, ProjectStore, TabStore, TransportStore, TryThisStore,
 };
+use synth_ui::composer::piano_roll::{self, PianoRollAction, PianoRollModel, PianoRollState};
+use synth_ui::composer::tracks::{self, TrackAction};
 use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
@@ -66,6 +70,10 @@ pub struct SynthLabApp {
     notes: Rc<RefCell<NotesStore>>,
     host: Host,
     engines: TrackEngines,
+    transport: TransportStore,
+    /// The app's handle on the transport driver the transport store owns.
+    seq: SeqTransport,
+    piano: PianoRollState,
     /// Why audio could not start, shown in the top bar until it starts.
     audio_error: Option<String>,
     master_db: Option<f64>,
@@ -102,6 +110,9 @@ impl SynthLabApp {
         // The subscriptions live as long as the bus.
         NotesStore::subscribe(&notes, &mut bus);
         let controller = Controller::new();
+        let seq = SeqTransport::new(std::sync::Arc::clone(&controller));
+        let mut transport = TransportStore::new();
+        let _ = transport.attach_driver(Box::new(seq.clone()));
         let tabs = TabStore::new(saved.tab.as_deref());
         let saved_tab = tabs.revision();
         let mut app = SynthLabApp {
@@ -124,6 +135,9 @@ impl SynthLabApp {
             notes,
             host: Host::new(std::sync::Arc::clone(&controller)),
             engines: TrackEngines::new(controller),
+            transport,
+            seq,
+            piano: PianoRollState::default(),
             audio_error: None,
             master_db: None,
             saved_tab,
@@ -195,6 +209,33 @@ impl SynthLabApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Applies a track list request to the project (each maps onto one store call).
+    fn apply_track(&mut self, action: TrackAction) {
+        let project = &mut self.editor.project;
+        match action {
+            TrackAction::AddTrack => project.add_track(),
+            TrackAction::SelectTrack(id) => project.select_track(&id),
+            TrackAction::RenameTrack { id, name } => project.rename_track(&id, &name),
+            TrackAction::SetTrackVolume { id, db } => project.set_track_volume(&id, db),
+            TrackAction::SetTrackMute { id, mute } => project.set_track_mute(&id, mute),
+            TrackAction::SetTrackSolo { id, solo } => project.set_track_solo(&id, solo),
+            TrackAction::MoveTrack { id, to_index } => project.move_track(&id, to_index),
+            TrackAction::DuplicateTrack(id) => project.duplicate_track(&id),
+            TrackAction::RemoveTrack(id) => project.remove_track(&id),
+        }
+    }
+
+    /// A piano-roll audition note, played on the selected track like the on-screen keyboard.
+    fn audition(&self, pitch: u8, on: bool, now: Seconds) -> AppEvent {
+        let track_id = Some(self.editor.project.selected_track_id().to_owned());
+        if on {
+            let velocity = self.app.kbd_velocity();
+            AppEvent::NoteOn { pitch, velocity, source: NoteSource::Audition, audio_time: now, track_id }
+        } else {
+            AppEvent::NoteOff { pitch, source: NoteSource::Audition, audio_time: now, track_id }
         }
     }
 
@@ -332,6 +373,10 @@ impl SynthLabApp {
         self.try_this.sync(self.editor.project.selected_track_id(), now);
         let project = self.editor.project.project();
         self.engines.sync(project, self.editor.project.selected_track_id(), &self.editor.patch);
+        self.seq.update(project, &self.engines.slots());
+        self.seq.set_metronome(self.transport.metronome());
+        self.seq.pump();
+        self.transport.pump();
         let db = self.app.master_volume_db();
         if self.master_db != Some(db) {
             self.master_db = Some(db);
@@ -391,8 +436,11 @@ impl SynthLabApp {
             app: &mut self.app,
             presets: &mut self.presets,
             preset_menu: &mut self.preset_menu,
-            patch: &mut self.editor.patch,
-            project: &mut self.editor.project,
+            editor: &mut self.editor,
+            piano: &mut self.piano,
+            playhead: self.transport.is_running().then(|| self.transport.position()),
+            track_actions: Vec::new(),
+            piano_actions: Vec::new(),
             project_file: &mut self.project_file,
             project_menu: &mut self.project_menu,
             persistence: &mut self.persistence,
@@ -425,7 +473,18 @@ impl SynthLabApp {
         slots.keyboard.live = slots.app.keyboard_live();
         drop(notes);
         let actions = shell::show(ui, &model, &mut slots);
-        let Slots { panel, zone_actions, reset_clip, help_actions, .. } = slots;
+        let Slots { panel, zone_actions, reset_clip, help_actions, track_actions, mut piano_actions, .. } =
+            slots;
+        if self.tabs.tab() != TabId::Composition {
+            piano_actions.extend(self.piano.release_all());
+        }
+        for action in track_actions {
+            self.apply_track(action);
+        }
+        for PianoRollAction::Audition { pitch, on } in piano_actions {
+            gesture |= on;
+            events.push(self.audition(pitch, on, now));
+        }
 
         self.help_keys(&ctx);
         events.extend(self.player.handle_unclaimed(&ctx, &mut self.app, now));
@@ -472,8 +531,12 @@ struct Slots<'a> {
     app: &'a mut AppStore,
     presets: &'a mut PresetStore,
     preset_menu: &'a mut PresetMenu,
-    patch: &'a mut synth_state::PatchStore,
-    project: &'a mut ProjectStore,
+    editor: &'a mut Editor,
+    piano: &'a mut PianoRollState,
+    /// The transport position while it runs, for the piano roll's playhead.
+    playhead: Option<f64>,
+    track_actions: Vec<TrackAction>,
+    piano_actions: Vec<PianoRollAction>,
     project_file: &'a mut ProjectFileStore,
     project_menu: &'a mut ProjectMenu,
     persistence: &'a mut Persistence,
@@ -493,8 +556,8 @@ struct Slots<'a> {
 
 impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
-        self.project_menu.show(ui, self.project, self.project_file, self.persistence);
-        let _ = self.preset_menu.show(ui, self.presets, self.patch);
+        self.project_menu.show(ui, &mut self.editor.project, self.project_file, self.persistence);
+        let _ = self.preset_menu.show(ui, self.presets, &mut self.editor.patch);
         let mut db = self.app.master_volume_db();
         if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
             self.app.set_global(ParamId::MasterVolume, db);
@@ -506,7 +569,11 @@ impl ShellSlots for Slots<'_> {
 
     fn tab_body(&mut self, ui: &mut Ui, tab: TabId) {
         if tab == TabId::Composition {
-            shell::placeholder_tab(ui, tab);
+            let project = self.editor.project.project();
+            let selected = self.editor.project.selected_track_id().to_owned();
+            self.track_actions.extend(tracks::track_list(ui, project, &selected));
+            let model = PianoRollModel { playhead_tick: self.playhead };
+            self.piano_actions.extend(piano_roll::piano_roll(ui, self.editor, self.piano, &model));
             return;
         }
         let mut plots =
