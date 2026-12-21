@@ -59,6 +59,8 @@ pub struct SynthLabApp {
     help_content: HelpContent,
     help: HelpStore,
     try_this: TryThisStore,
+    /// The widget that had focus when help opened; it gets focus back when help closes.
+    help_opener: Option<egui::Id>,
     player: KeyboardPlayer,
     bus: EventBus,
     notes: Rc<RefCell<NotesStore>>,
@@ -116,6 +118,7 @@ impl SynthLabApp {
             help_content: HelpContent::embedded(),
             help: HelpStore::new(),
             try_this: TryThisStore::new(),
+            help_opener: None,
             player: KeyboardPlayer::new(),
             bus,
             notes,
@@ -165,6 +168,19 @@ impl SynthLabApp {
             ShellAction::Menu(MenuCommand::SaveProjectAs) => self.project_command(ProjectCommand::SaveAs),
             // About and Settings have nothing to show yet.
             ShellAction::Menu(MenuCommand::About | MenuCommand::Settings) => {}
+        }
+    }
+
+    /// Remembers what had focus when help opened, and gives it focus back when help closes.
+    fn return_help_focus(&mut self, ctx: &egui::Context, was_open: bool, focused: Option<egui::Id>) {
+        match (was_open, self.help.is_open()) {
+            (false, true) => self.help_opener = focused,
+            (true, false) => {
+                if let Some(id) = self.help_opener.take() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -340,6 +356,9 @@ impl SynthLabApp {
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let now = self.host.current_time();
+        let help_was_open = self.help.is_open();
+        let focused = ctx.memory(egui::Memory::focused);
+        kit::set_described_help(&ctx, self.help.current().filter(|id| *id != INDEX_ID));
         let mut events = self.player.handle(&ctx, &mut self.app, now);
         self.try_this.tick(now);
         let mut gesture = self.player.take_first_gesture();
@@ -440,6 +459,7 @@ impl SynthLabApp {
         self.dispatch(events);
         self.save_settings();
         self.sync_project(&ctx);
+        self.return_help_focus(&ctx, help_was_open, focused);
     }
 }
 
@@ -684,6 +704,27 @@ mod tests {
         h.run_steps(2);
         key(&mut h, egui::Key::Questionmark, true);
         assert_eq!(h.state().help.current(), Some("filter-cutoff"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn help_outlines_the_described_control_and_esc_returns_focus_to_it() {
+        let dir = temp_dir("app-help-focus");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().tabs.select(TabId::Shape);
+        h.run_steps(2);
+        h.get_by_label("Cutoff").focus();
+        h.run_steps(2);
+        key(&mut h, egui::Key::Questionmark, true);
+        assert_eq!(h.state().help.current(), Some("filter-cutoff"));
+        assert!(kit::is_described(&h.ctx, "filter-cutoff"));
+        assert!(!kit::is_described(&h.ctx, "filter-resonance"));
+        key(&mut h, egui::Key::Escape, true);
+        assert!(!h.state().help.is_open());
+        h.run_steps(2);
+        assert!(h.get_by_label("Cutoff").is_focused());
+        assert!(!kit::is_described(&h.ctx, "filter-cutoff"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

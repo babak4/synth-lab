@@ -108,6 +108,7 @@ impl Section {
             })
             .response;
         set_bounds(ui, &response);
+        crate::kit::outline_if_described(ui, response.rect, def.help_id);
         SectionResponse { response, natural_height }
     }
 }
