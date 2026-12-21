@@ -1,8 +1,9 @@
 //! Oscillators (plan R2.2; ports `voice/osc-slot.ts`, `osc-source.ts`, `worklets/pulse-osc.worklet.js`,
 //! `voice/noise.ts` and `tuning.ts`, JS plan T1.2 and T1.3).
 //!
-//! - [`Oscillator`]: one band-limited waveform (polyBLEP saw, square and pulse, polyBLAMP triangle,
+//! - [`Oscillator`]: one band-limited waveform (wavetable saw, square and triangle, polyBLEP pulse,
 //!   sine) driven by a per-sample frequency buffer in Hz.
+//! - [`wavetable`]: the band-limited tables, one per partial count, as Web Audio's built-in waves.
 //! - [`OscSlot`]: one oscillator position in a voice (A, B or sub). Applies its detune (cents),
 //!   pulse width and modulation inputs, gates on start/stop times and crossfades waveform swaps
 //!   over [`XFADE_S`], as the JS slot does.
@@ -19,6 +20,7 @@ mod noise;
 mod oscillator;
 mod slot;
 pub mod tuning;
+pub mod wavetable;
 
 pub use blep::{poly_blamp, poly_blep};
 pub use noise::{Mulberry32, Noise};

@@ -77,6 +77,21 @@ impl ReverbHub {
         if s.released { None } else { s.conv.as_deref() }
     }
 
+    /// Hands the hub a convolver built off the audio thread, so a later [`ReverbHub::attach`] of
+    /// that size reuses it instead of allocating (plan R3.1). It waits stopped, costing no CPU,
+    /// until a send attaches. Gives the convolver back when the slot already has one.
+    pub fn install(&mut self, size: ReverbSize, conv: Box<Convolver>) -> Option<Box<Convolver>> {
+        let s = &mut self.slots[size_index(size)];
+        if s.conv.is_some() {
+            return Some(conv);
+        }
+        s.conv = Some(conv);
+        s.released = true;
+        s.refs = 0;
+        s.release_in = None;
+        None
+    }
+
     /// Attach a send of `size`, building its convolver if none is running (allocates then).
     pub fn attach(&mut self, size: ReverbSize) -> ReverbPort {
         let sr = self.sample_rate;

@@ -1,8 +1,11 @@
-//! One band-limited oscillator, driven by a per-sample frequency buffer.
+//! One band-limited oscillator, driven by a per-sample frequency buffer. Saw, square and
+//! triangle read band-limited wavetables, as Web Audio's built-in waves do; the variable-width
+//! pulse is the pulse worklet's polyBLEP, as in the JS app.
 
 use std::f64::consts::TAU;
 
-use super::blep::{poly_blamp, poly_blep};
+use super::blep::poly_blep;
+use super::wavetable::{TableShape, Tables, read, tables};
 
 /// Chromium peak-normalises its built-in band-limited sawtooth (2047 partials sum to a Gibbs peak
 /// of 1.1785), so the native saw plays at this fraction of ±1. Matching it keeps presets' levels.
@@ -29,6 +32,7 @@ pub enum OscShape {
 #[derive(Debug, Clone)]
 pub struct Oscillator {
     shape: OscShape,
+    tables: &'static Tables,
     phase: f64,
     inv_sample_rate: f64,
     nyquist: f64,
@@ -36,7 +40,13 @@ pub struct Oscillator {
 
 impl Oscillator {
     pub fn new(shape: OscShape, sample_rate: f64) -> Self {
-        Self { shape, phase: 0.0, inv_sample_rate: 1.0 / sample_rate, nyquist: sample_rate / 2.0 }
+        Self {
+            shape,
+            tables: tables(),
+            phase: 0.0,
+            inv_sample_rate: 1.0 / sample_rate,
+            nyquist: sample_rate / 2.0,
+        }
     }
 
     pub fn shape(&self) -> OscShape {
@@ -71,23 +81,11 @@ impl Oscillator {
         let freq = &freq[..out.len()];
         match self.shape {
             OscShape::Sine => self.run(freq, out, |p, _| (TAU * p).sin()),
-            OscShape::Sawtooth => self.run(freq, out, |p, dt| {
-                // Web Audio's saw is 0 at phase 0 and falls from +1 to −1 at phase 0.5.
-                let t = wrap(p + 0.5);
-                (2.0 * t - 1.0 - poly_blep(t, dt)) * f64::from(SAW_LEVEL)
-            }),
-            OscShape::Square => self.run(freq, out, |p, dt| pulse(p, 0.5, dt) * f64::from(SQUARE_LEVEL)),
-            OscShape::Triangle => self.run(freq, out, |p, dt| {
-                let naive = if p < 0.25 {
-                    4.0 * p
-                } else if p < 0.75 {
-                    2.0 - 4.0 * p
-                } else {
-                    4.0 * p - 4.0
-                };
-                // Slope changes by ∓8 per cycle (∓8·dt per sample) at the peak and the trough.
-                naive + 8.0 * dt * (poly_blamp(wrap(p - 0.75), dt) - poly_blamp(wrap(p - 0.25), dt))
-            }),
+            // Web Audio's saw is 0 at phase 0 and falls from +1 to −1 at phase 0.5; its square
+            // starts on a rising edge; its triangle rises from 0 to its peak at phase 0.25.
+            OscShape::Sawtooth => self.run_table(TableShape::Sawtooth, freq, out),
+            OscShape::Square => self.run_table(TableShape::Square, freq, out),
+            OscShape::Triangle => self.run_table(TableShape::Triangle, freq, out),
             OscShape::Pulse => {
                 let mut phase = self.phase;
                 for (i, (o, &f)) in out.iter_mut().zip(freq).enumerate() {
@@ -107,6 +105,18 @@ impl Oscillator {
     #[inline]
     fn dt(&self, f: f32) -> f64 {
         f64::from(f).abs().min(self.nyquist) * self.inv_sample_rate
+    }
+
+    #[inline]
+    fn run_table(&mut self, shape: TableShape, freq: &[f32], out: &mut [f32]) {
+        let tables = self.tables;
+        let mut phase = self.phase;
+        for (o, &f) in out.iter_mut().zip(freq) {
+            let dt = self.dt(f);
+            *o = read(tables.table(shape, dt), phase) as f32;
+            phase = advance(phase, dt);
+        }
+        self.phase = phase;
     }
 
     #[inline]
