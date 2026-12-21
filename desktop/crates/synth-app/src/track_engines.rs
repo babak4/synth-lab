@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use synth_audio::{Controller, RealEngine, RealTrackMixer};
-use synth_core::contracts::{Patch, Project, SynthEngine, TrackMixer};
+use synth_core::contracts::{Patch, Project, SynthEngine, TrackMixer, TrackSlot};
 use synth_state::{EngineBinding, PatchStore};
 
 #[derive(Debug)]
@@ -121,6 +121,11 @@ impl TrackEngines {
         if let Some(entry) = self.tracks.iter_mut().find(|e| e.id == selected) {
             entry.loaded.clone_from(patch.patch());
         }
+    }
+
+    /// Track id to engine slot for every track that has an engine (for the transport driver).
+    pub fn slots(&self) -> Vec<(String, TrackSlot)> {
+        self.mixer.slots()
     }
 
     /// The selected track's engine: what the keyboard and the screen keyboard play.
