@@ -6,6 +6,7 @@
 pub mod contracts;
 pub mod db;
 pub mod history;
+pub mod keyboard;
 pub mod mixing;
 pub mod mock;
 pub mod modulation;

@@ -3129,6 +3129,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
+ "egui_kittest",
+ "serde",
+ "serde_json",
  "synth-audio",
  "synth-core",
  "synth-state",
@@ -3193,6 +3196,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "synth-core",
+ "synth-state",
 ]
 
 [[package]]
