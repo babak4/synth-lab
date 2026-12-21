@@ -15,5 +15,6 @@ pub mod pitch;
 pub mod project_file;
 pub mod project_ops;
 pub mod sequencer_plan;
+pub mod tabs;
 pub mod transport;
 pub mod viz;

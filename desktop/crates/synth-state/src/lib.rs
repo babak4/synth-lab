@@ -1,2 +1,115 @@
-//! App state for Synth Lab (ports `src/state/`): plain structs with methods, owned by the app and
-//! passed to UI functions as `&mut`. No GUI. Empty until phase R4.3.
+//! App state for Synth Lab (ports `src/state/`, plan R4.3): plain structs with methods, owned by the
+//! app and passed to UI functions as `&mut`. No GUI and no egui.
+//!
+//! Zustand stores became structs with a change counter, `revision()`, that moves whenever what the
+//! UI shows changes. TS subscriptions between stores became small binding structs with a `sync`
+//! method that reconciles one store with another; [`Editor`] owns the patch, project and history
+//! stores and runs their bindings in the right order. Bus events a store would have emitted are
+//! queued and handed out by `take_events()`, so the caller emits them on its `EventBus`. Anything
+//! timed (autosave, undo coalescing) takes the time as an argument, so tests drive the clock.
+//!
+//! Not ported here: the help, "Try this" and piano-roll stores, which come with their features.
+
+pub mod app_store;
+pub mod editor;
+pub mod history_store;
+pub mod notes_store;
+pub mod patch_store;
+pub mod persistence;
+pub mod preset_store;
+pub mod project_file_store;
+pub mod project_store;
+pub mod tab_store;
+pub mod transport_store;
+
+pub use app_store::{AppStore, AudioState};
+pub use editor::Editor;
+pub use history_store::HistoryStore;
+pub use notes_store::NotesStore;
+pub use patch_store::{EngineBinding, PatchStore};
+pub use persistence::{Persistence, SaveStatus};
+pub use preset_store::{PresetStore, factory_presets};
+pub use project_file_store::ProjectFileStore;
+pub use project_store::{PatchProjectBinding, ProjectStore};
+pub use tab_store::TabStore;
+pub use transport_store::TransportStore;
+
+/// Whether a [`Message`] reports success or a problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MessageKind {
+    Info,
+    Error,
+}
+
+/// A line of feedback for the user (a save confirmation, why an import failed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub kind: MessageKind,
+    pub text: String,
+}
+
+impl Message {
+    pub fn info(text: impl Into<String>) -> Self {
+        Message { kind: MessageKind::Info, text: text.into() }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Message { kind: MessageKind::Error, text: text.into() }
+    }
+}
+
+/// The longest prefix of `s` that fits in `max` UTF-16 code units (JavaScript's `slice(0, max)`,
+/// never splitting a character).
+pub(crate) fn truncate_utf16(s: &str, max: usize) -> String {
+    let mut units = 0;
+    s.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
+}
+
+/// Writes `bytes` to `path` through a temporary file and a rename, so a crash mid-write never
+/// leaves half a file behind.
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+pub(crate) mod test_util {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// A fresh directory under the system temp dir, removed when dropped.
+    #[derive(Debug)]
+    pub struct TempDir(PathBuf);
+
+    impl TempDir {
+        pub fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let dir =
+                std::env::temp_dir().join(format!("synth-state-{tag}-{}-{n}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            TempDir(dir)
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
