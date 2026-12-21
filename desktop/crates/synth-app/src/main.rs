@@ -1,5 +1,5 @@
 //! Synth Lab desktop app: the composition root (ports `src/app/runtime.ts`). The only crate that
-//! depends on every other one. For now it opens a window (plan R0.1).
+//! depends on every other one. It opens the window and runs the app shell (plan R4.2).
 //!
 //! `--bench [seconds]` runs the live capacity benchmark on the default output device instead, and
 //! `--bench-offline [seconds]` renders it without a device (plan R3.2). Use a release build:
@@ -7,6 +7,7 @@
 
 use eframe::egui;
 use synth_audio::bench;
+use synth_ui::shell::{self, MenuCommand, Placeholders, ShellAction, ShellModel};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -20,19 +21,46 @@ fn main() -> anyhow::Result<()> {
         _ => {}
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Synth Lab").with_inner_size([960.0, 640.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Synth Lab")
+            .with_inner_size(shell::DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(shell::MIN_WINDOW_SIZE),
         ..Default::default()
     };
-    eframe::run_native("Synth Lab", options, Box::new(|_cc| Ok(Box::new(SynthLabApp))))
+    eframe::run_native("Synth Lab", options, Box::new(|_cc| Ok(Box::<SynthLabApp>::default())))
         .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))
 }
 
-#[derive(Debug)]
-struct SynthLabApp;
+#[derive(Debug, Default)]
+struct SynthLabApp {
+    model: ShellModel,
+}
 
 impl eframe::App for SynthLabApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, synth_ui::hello);
+        for action in shell::show(ui, &self.model, &mut Placeholders) {
+            self.apply(ui.ctx(), action);
+        }
+    }
+}
+
+impl SynthLabApp {
+    fn apply(&mut self, ctx: &egui::Context, action: ShellAction) {
+        match action {
+            ShellAction::SelectTab(tab) | ShellAction::Menu(MenuCommand::ShowTab(tab)) => {
+                self.model.tab = tab
+            }
+            ShellAction::Menu(MenuCommand::ToggleHelp | MenuCommand::HelpIndex) => {
+                self.model.help_open ^= true
+            }
+            ShellAction::Menu(MenuCommand::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            ShellAction::Menu(MenuCommand::ToggleFullScreen) => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
+            // Audio, projects, presets and undo are wired as their stores and features land (R4.3, R5, R7).
+            ShellAction::ToggleAudio | ShellAction::Menu(_) => {}
+        }
     }
 }
 
