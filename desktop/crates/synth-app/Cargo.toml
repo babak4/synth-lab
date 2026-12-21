@@ -17,6 +17,7 @@ synth-ui.workspace = true
 synth-core.workspace = true
 synth-state.workspace = true
 synth-audio.workspace = true
+synth-content.workspace = true
 eframe.workspace = true
 anyhow.workspace = true
 serde.workspace = true

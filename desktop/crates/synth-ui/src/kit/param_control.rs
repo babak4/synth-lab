@@ -70,6 +70,7 @@ impl Widget for ParamControl<'_> {
             }
         };
         *value = new;
+        super::note_focused_help(ui, &response, def.help_id);
         response
     }
 }

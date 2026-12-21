@@ -52,6 +52,7 @@ impl Controls<'_> {
         let before = self.value(id);
         let ParamValue::Number(mut v) = before else { return };
         let response = ui.push_id(id.id(), |ui| ui.add(Slider::new(id, &mut v))).inner;
+        crate::kit::note_focused_help(ui, &response, id.def().help_id);
         self.record(id, before, ParamValue::Number(v), &response);
     }
 

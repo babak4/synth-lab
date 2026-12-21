@@ -7,18 +7,28 @@
 //! [`Editor`], and note events go to the bus (the notes store listens) and, through the note
 //! router, to the selected track's engine. A note key or an on-screen key starts audio when it is
 //! off, as a key press did in the browser.
+//!
+//! Help (R6): the drawer draws from the embedded help content and the help and "Try this" stores.
+//! `?` opens help for the focused control (or the index), a help button opens its entry, and Esc
+//! closes the drawer before the keyboard player sees it, so closing help does not also silence the
+//! synth. Opening an entry shows the tab its control is on. "Try this" demo notes go to the bus and
+//! the selected engine like any other note.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Key, Modifiers, Ui};
 use synth_audio::{Controller, Host};
+use synth_content::HelpContent;
 use synth_core::contracts::{AppEvent, AudioHost, EventBus, SynthEngine, VoiceState};
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
-use synth_core::tabs::TabId;
-use synth_state::{AppStore, AudioState, Editor, NotesStore, PresetStore, TabStore};
+use synth_core::tabs::{TabId, tab_for_help_id};
+use synth_state::{
+    AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, PresetStore, TabStore, TryThisStore,
+};
+use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
 use synth_ui::presets::PresetMenu;
@@ -37,7 +47,9 @@ pub struct SynthLabApp {
     editor: Editor,
     presets: PresetStore,
     preset_menu: PresetMenu,
-    help_open: bool,
+    help_content: HelpContent,
+    help: HelpStore,
+    try_this: TryThisStore,
     player: KeyboardPlayer,
     bus: EventBus,
     notes: Rc<RefCell<NotesStore>>,
@@ -81,7 +93,9 @@ impl SynthLabApp {
             editor: Editor::default(),
             presets,
             preset_menu: PresetMenu::new(),
-            help_open: false,
+            help_content: HelpContent::embedded(),
+            help: HelpStore::new(),
+            try_this: TryThisStore::new(),
             player: KeyboardPlayer::new(),
             bus,
             notes,
@@ -100,7 +114,11 @@ impl SynthLabApp {
             ShellAction::SelectTab(tab) | ShellAction::Menu(MenuCommand::ShowTab(tab)) => {
                 self.tabs.select(tab);
             }
-            ShellAction::Menu(MenuCommand::ToggleHelp | MenuCommand::HelpIndex) => self.help_open ^= true,
+            ShellAction::Menu(MenuCommand::ToggleHelp) => {
+                self.help.toggle();
+                self.show_help_tab();
+            }
+            ShellAction::Menu(MenuCommand::HelpIndex) => self.open_help(INDEX_ID),
             ShellAction::Menu(MenuCommand::Undo) => {
                 self.editor.undo();
             }
@@ -123,6 +141,77 @@ impl SynthLabApp {
             }
             // Projects and settings come with R7.
             ShellAction::Menu(_) => {}
+        }
+    }
+
+    /// Opens `id` in the help drawer and shows the tab its control is on.
+    fn open_help(&mut self, id: &str) {
+        self.help.open(id);
+        self.show_help_tab();
+    }
+
+    /// Shows the tab of the entry in the drawer, so the control it describes is on screen.
+    fn show_help_tab(&mut self) {
+        if let Some(tab) = self.help.current().and_then(tab_for_help_id) {
+            self.tabs.select(tab);
+        }
+    }
+
+    /// Applies a request from the help drawer. Returns true when it should start audio (a "Try
+    /// this" note is about to play).
+    fn apply_help(&mut self, action: HelpAction) -> bool {
+        let now = self.host.current_time();
+        let track = self.editor.project.selected_track_id().to_owned();
+        match action {
+            HelpAction::Open(id) => self.open_help(&id),
+            HelpAction::Back => {
+                self.help.back();
+                self.show_help_tab();
+            }
+            HelpAction::Forward => {
+                self.help.forward();
+                self.show_help_tab();
+            }
+            HelpAction::Close => self.help.close(),
+            HelpAction::SaveScroll(id, y) => self.help.save_scroll(&id, y),
+            HelpAction::SelectPreset(id) => {
+                self.presets.select(&id, &mut self.editor.patch);
+            }
+            HelpAction::TrySetUp { entry_id, index } => {
+                let Some(t) = self.help_content.entry(&entry_id).and_then(|e| e.front.try_this.get(index))
+                else {
+                    return false;
+                };
+                let changes = t.changes();
+                let note = t.note;
+                self.try_this.set_up((&entry_id, index), &changes, note, &mut self.editor.patch, &track, now);
+                return note.is_some();
+            }
+            HelpAction::TryToggle => {
+                self.try_this.toggle(&mut self.editor.patch, now);
+                return true;
+            }
+            HelpAction::TryPlay => {
+                self.try_this.play(now);
+                return true;
+            }
+            HelpAction::TryUndo => self.try_this.undo(&mut self.editor.patch, now),
+        }
+        false
+    }
+
+    /// `?` opens help for the focused control, or the index; Esc closes the drawer. Both are left
+    /// alone while text is being typed. Runs before the keyboard player takes unclaimed keys.
+    fn help_keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
+            let id = kit::focused_help_id(ctx).unwrap_or(INDEX_ID);
+            self.open_help(id);
+        }
+        if self.help.is_open() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.help.close();
         }
     }
 
@@ -166,6 +255,8 @@ impl SynthLabApp {
     /// Keeps the engines and the master level in step with the stores.
     fn sync_audio(&mut self) {
         self.editor.sync();
+        let now = self.host.current_time();
+        self.try_this.sync(self.editor.project.selected_track_id(), now);
         let project = self.editor.project.project();
         self.engines.sync(project, self.editor.project.selected_track_id(), &self.editor.patch);
         let db = self.app.master_volume_db();
@@ -206,6 +297,7 @@ impl SynthLabApp {
         let ctx = ui.ctx().clone();
         let now = self.host.current_time();
         let mut events = self.player.handle(&ctx, &mut self.app, now);
+        self.try_this.tick(now);
         let mut gesture = self.player.take_first_gesture();
         // Preset loads land in the patch store; `sync_audio` below records them and loads the engine.
         let _ = self.preset_menu.handle_dropped_files(&ctx, &mut self.presets, &mut self.editor.patch);
@@ -217,7 +309,7 @@ impl SynthLabApp {
                 AudioState::Starting => AudioStatus::Starting,
                 AudioState::On => AudioStatus::On,
             },
-            help_open: self.help_open,
+            help_open: self.help.is_open(),
             can_undo: self.editor.history.can_undo(),
             can_redo: self.editor.history.can_redo(),
         };
@@ -245,6 +337,13 @@ impl SynthLabApp {
                 live: false,
                 now,
             },
+            help: DrawerModel {
+                content: &self.help_content,
+                help: &self.help,
+                try_this: &self.try_this,
+                presets: &[],
+            },
+            help_actions: Vec::new(),
             panel: PanelOutput::default(),
             zone_actions: Vec::new(),
             reset_clip: false,
@@ -254,8 +353,9 @@ impl SynthLabApp {
         slots.keyboard.live = slots.app.keyboard_live();
         drop(notes);
         let actions = shell::show(ui, &model, &mut slots);
-        let Slots { panel, zone_actions, reset_clip, .. } = slots;
+        let Slots { panel, zone_actions, reset_clip, help_actions, .. } = slots;
 
+        self.help_keys(&ctx);
         events.extend(self.player.handle_unclaimed(&ctx, &mut self.app, now));
         for action in zone_actions {
             match action {
@@ -274,8 +374,11 @@ impl SynthLabApp {
         for action in actions {
             self.apply(&ctx, action);
         }
-        if kit::take_help_request(&ctx).is_some() {
-            self.help_open = true;
+        for action in help_actions {
+            gesture |= self.apply_help(action);
+        }
+        if let Some(id) = kit::take_help_request(&ctx) {
+            self.open_help(id);
         }
         if reset_clip {
             self.host.reset_clip();
@@ -284,6 +387,7 @@ impl SynthLabApp {
             self.start_audio();
         }
         self.sync_audio();
+        events.extend(self.try_this.take_events());
         self.dispatch(events);
         self.save_settings();
     }
@@ -301,6 +405,9 @@ struct Slots<'a> {
     voices: &'a [VoiceState],
     lfo_phase: f64,
     keyboard: KeyboardZoneModel,
+    /// The drawer's model; its presets are filled in from `presets` when it is drawn.
+    help: DrawerModel<'a>,
+    help_actions: Vec<HelpAction>,
     panel: PanelOutput,
     zone_actions: Vec<KeyboardZoneAction>,
     reset_clip: bool,
@@ -328,6 +435,11 @@ impl ShellSlots for Slots<'_> {
         let out = synth::tab_body(ui, tab, &self.params, &mut plots);
         self.panel.edits.extend(out.edits);
         self.panel.gesture_ended |= out.gesture_ended;
+    }
+
+    fn help_drawer(&mut self, ui: &mut Ui) {
+        let model = DrawerModel { presets: self.presets.factory(), ..self.help };
+        self.help_actions.extend(help::drawer(ui, &model));
     }
 
     fn output_strip(&mut self, ui: &mut Ui) {
@@ -465,6 +577,63 @@ mod tests {
         h.run_steps(2);
         let engine = h.state_mut().engines.selected_mut().unwrap().patch();
         assert_eq!(engine.params, preset.patch.params);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn question_mark_opens_help_for_the_focused_control_and_esc_closes_it() {
+        let dir = temp_dir("app-help-keys");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        key(&mut h, egui::Key::Questionmark, true);
+        assert_eq!(h.state().help.current(), Some(INDEX_ID));
+        h.get_by_role_and_label(egui::accesskit::Role::Heading, "Help index");
+        key(&mut h, egui::Key::Escape, true);
+        assert!(!h.state().help.is_open());
+
+        h.state_mut().tabs.select(TabId::Shape);
+        h.run_steps(2);
+        h.get_by_label("Cutoff").focus();
+        h.run_steps(2);
+        key(&mut h, egui::Key::Questionmark, true);
+        assert_eq!(h.state().help.current(), Some("filter-cutoff"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_an_entry_shows_the_tab_its_control_is_on() {
+        let dir = temp_dir("app-help-tab");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        assert_eq!(h.state().tabs.tab(), TabId::Sound);
+        h.state_mut().apply(&egui::Context::default(), ShellAction::Menu(MenuCommand::ToggleHelp));
+        h.run_steps(2);
+        assert_eq!(h.state().help.current(), Some(INDEX_ID));
+        h.get_by_label("Delay feedback").click_accesskit();
+        h.run_steps(2);
+        assert_eq!(h.state().help.current(), Some("delay-feedback"));
+        assert_eq!(h.state().tabs.tab(), TabId::Effects);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_this_sets_up_the_experiment_plays_its_note_and_undo_restores_the_patch() {
+        let dir = temp_dir("app-try-this");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        let before = h.state().editor.patch.patch().clone();
+        h.state_mut().open_help("filter");
+        h.run_steps(2);
+        h.get_all_by_label("Set it up").next().unwrap().click_accesskit();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.patch.patch().params.filter_cutoff, 500.0);
+        let engine_cutoff = h.state_mut().engines.selected_mut().unwrap().patch().params.filter_cutoff;
+        assert_eq!(engine_cutoff, 500.0);
+        assert_eq!(h.state().notes.borrow().held().collect::<Vec<_>>(), vec![45]);
+        h.get_by_label("Undo").click_accesskit();
+        h.run_steps(2);
+        assert_eq!(h.state().editor.patch.patch(), &before);
+        assert_eq!(h.state().notes.borrow().held_count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

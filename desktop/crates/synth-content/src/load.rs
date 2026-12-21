@@ -99,6 +99,10 @@ pub fn check_dir(help_root: &Path, presets_json: &str) -> Result<CheckOutcome, L
     Ok(CheckOutcome { report, errors })
 }
 
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+}
+
 /// The help content the app shows: every entry that parses, and the glossary.
 #[derive(Debug, Clone, Default)]
 pub struct HelpContent {
@@ -116,7 +120,40 @@ impl HelpContent {
         Ok(HelpContent { entries, glossary })
     }
 
+    /// The help content built into the binary from `content/help/` (plan R6: the bundle is
+    /// self-contained).
+    pub fn embedded() -> HelpContent {
+        let entries = embedded::FILES.iter().filter_map(|(path, raw)| parse_entry(raw, path).ok()).collect();
+        let glossary = embedded::GLOSSARY.and_then(|g| parse_glossary(g).ok()).unwrap_or_default();
+        HelpContent { entries, glossary }
+    }
+
     pub fn entry(&self, id: &str) -> Option<&HelpEntry> {
         self.entries.iter().find(|e| e.front.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_embedded_content_matches_the_files_on_disk() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../content/help");
+        let disk = HelpContent::load(&root).unwrap();
+        let built = HelpContent::embedded();
+        assert!(built.entries.len() > 50, "only {} entries embedded", built.entries.len());
+        assert_eq!(built.entries, disk.entries);
+        assert_eq!(built.glossary, disk.glossary);
+    }
+
+    #[test]
+    fn try_this_changes_are_registry_values() {
+        let built = HelpContent::embedded();
+        for entry in &built.entries {
+            for t in &entry.front.try_this {
+                assert_eq!(t.changes().len(), t.patch.len(), "{}: {}", entry.front.id, t.title);
+            }
+        }
     }
 }

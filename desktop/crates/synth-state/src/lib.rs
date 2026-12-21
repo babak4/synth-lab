@@ -8,10 +8,11 @@
 //! queued and handed out by `take_events()`, so the caller emits them on its `EventBus`. Anything
 //! timed (autosave, undo coalescing) takes the time as an argument, so tests drive the clock.
 //!
-//! Not ported here: the help, "Try this" and piano-roll stores, which come with their features.
+//! Not ported here: the piano-roll store, which comes with the piano roll (R7).
 
 pub mod app_store;
 pub mod editor;
+pub mod help_store;
 pub mod history_store;
 pub mod notes_store;
 pub mod patch_store;
@@ -21,9 +22,11 @@ pub mod project_file_store;
 pub mod project_store;
 pub mod tab_store;
 pub mod transport_store;
+pub mod try_this;
 
 pub use app_store::{AppStore, AudioState};
 pub use editor::Editor;
+pub use help_store::{HelpStore, INDEX_ID};
 pub use history_store::HistoryStore;
 pub use notes_store::NotesStore;
 pub use patch_store::{EngineBinding, PatchStore};
@@ -33,6 +36,7 @@ pub use project_file_store::ProjectFileStore;
 pub use project_store::{PatchProjectBinding, ProjectStore};
 pub use tab_store::TabStore;
 pub use transport_store::TransportStore;
+pub use try_this::{AbSide, DEMO_NOTE_SECONDS, TryThisStore};
 
 /// Whether a [`Message`] reports success or a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

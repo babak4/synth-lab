@@ -8,11 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Adds synth-core, synth-state and synth-content as the panels arrive (R4, R5, R6).
+# synth-core, synth-state and synth-content (help, R6).
 # Never synth-dsp or synth-audio: that absence is the layer rule (plan 3.1).
 egui.workspace = true
 synth-core.workspace = true
 synth-state.workspace = true
+synth-content.workspace = true
 
 [dev-dependencies]
 # Tests run without eframe, which is what bundles the fonts in the app.
