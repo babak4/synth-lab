@@ -68,6 +68,17 @@ pub fn status_text(ui: &mut Ui, name: &str, text: RichText, announced: Option<St
     inner.inner
 }
 
+/// A line cut short with "…" at `width`, so that a long message cannot push anything off the
+/// window. The whole text stays its accessible name, which a live region reads, and shows on
+/// hover.
+pub fn short_label(ui: &mut Ui, text: RichText, width: f32) -> Response {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
 /// Draws a group of widgets that goes to the next row of a wrapping row as a whole, rather than
 /// running off the edge of the window. Whether it fits is judged by the width it had last frame.
 pub fn unbroken(ui: &mut Ui, id_salt: &str, add: impl FnOnce(&mut Ui)) {
@@ -80,7 +91,7 @@ pub fn unbroken(ui: &mut Ui, id_salt: &str, add: impl FnOnce(&mut Ui)) {
     if wrapped {
         ui.end_row();
     }
-    let width = ui.horizontal(add).response.rect.width();
+    let width = ui.horizontal_top(add).response.rect.width();
     ui.data_mut(|d| d.insert_temp(id, width));
     if wraps(width) != wrapped {
         ui.ctx().request_discard("a group in a wrapping row no longer fits where it was");

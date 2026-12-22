@@ -63,15 +63,19 @@ pub const SCREEN_KEYBOARD_LABEL: &str =
 pub fn keyboard_zone(ui: &mut Ui, model: &KeyboardZoneModel) -> Vec<KeyboardZoneAction> {
     let mut actions = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(theme::space::L, theme::space::M);
-        live_indicator(ui, model.live);
-        note_readout(ui, model);
+        ui.spacing_mut().item_spacing = vec2(theme::space::M, theme::space::S);
+        // One row of controls above the keys, as low as it can be: the tabs need the height.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            live_indicator(ui, model.live);
+            note_readout(ui, model);
+        });
         let mut octave = f64::from(model.octave);
-        if ui.add(Slider::new(ParamId::KbdOctave, &mut octave).no_help()).changed() {
+        if ui.add(Slider::new(ParamId::KbdOctave, &mut octave).no_help().compact()).changed() {
             actions.push(KeyboardZoneAction::SetGlobal(ParamId::KbdOctave, octave));
         }
         let mut velocity = f64::from(model.velocity);
-        if ui.add(Slider::new(ParamId::KbdVelocity, &mut velocity).no_help()).changed() {
+        if ui.add(Slider::new(ParamId::KbdVelocity, &mut velocity).no_help().compact()).changed() {
             actions.push(KeyboardZoneAction::SetGlobal(ParamId::KbdVelocity, velocity));
         }
         ui.add(HelpButton::new("keyboard", "Keyboard"));

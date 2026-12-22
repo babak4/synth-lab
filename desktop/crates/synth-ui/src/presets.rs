@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Button, Context, EventFilter, Id, Key, Modifiers, RichText, TextEdit, Ui, Window, vec2};
-use synth_core::contracts::AppEvent;
+use synth_core::contracts::{AppEvent, Preset};
 use synth_core::params::registry::{REGISTRY, SECTIONS};
 use synth_state::preset_store::PRESET_NAME_MAX;
 use synth_state::{Message, MessageKind, PatchStore, PresetStore};
@@ -22,6 +22,8 @@ use crate::kit::{self, HelpButton};
 use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
 use crate::theme;
 
+/// The widest a message beside the preset list is shown; the rest of it shows on hover.
+const MESSAGE_WIDTH: f32 = 180.0;
 /// The accessible name of the preset drop-down.
 pub const PRESET_SELECT_LABEL: &str = "Preset";
 /// The accessible name of the name field in Save as and Rename.
@@ -200,11 +202,32 @@ impl PresetMenu {
         let edited = presets.is_edited(&patch.patch().params);
         let is_user = current.is_some_and(|c| presets.user().iter().any(|p| p.id == c.id));
 
+        // Two lines: the group stays narrow enough for one top bar, and what comes and goes on the
+        // first ("edited", a message) is narrower than the buttons, so nothing else moves.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            ui.horizontal(|ui| {
+                self.preset_line(ui, presets, current, edited, actions);
+            });
+            ui.horizontal(|ui| Self::buttons(ui, current, edited, is_user, actions));
+        });
+    }
+
+    /// The list of presets, what is said about the current one, and the last message.
+    fn preset_line(
+        &mut self,
+        ui: &mut Ui,
+        presets: &PresetStore,
+        current: Option<&Preset>,
+        edited: bool,
+        actions: &mut Vec<Action>,
+    ) {
         let selected = current.map_or("Custom", |c| c.name.as_str());
         let current_id = presets.current_id();
         egui::ComboBox::from_id_salt("synth-ui::presets::select")
             .selected_text(selected)
             .width(160.0)
+            .truncate()
             .show_ui(ui, |ui| {
                 ui.label(RichText::new("Factory").small().weak());
                 for p in presets.factory() {
@@ -236,6 +259,22 @@ impl PresetMenu {
             ui.add(HelpButton::new(help_id, label));
         }
 
+        if let Some(message) = self.visible_message(presets) {
+            let p = theme::palette(ui.ctx());
+            let colour = if message.kind == MessageKind::Error { p.danger } else { p.text_muted };
+            let text = RichText::new(&message.text).color(colour);
+            let shown = kit::short_label(ui, text, MESSAGE_WIDTH);
+            kit::live_polite(ui, &shown);
+        }
+    }
+
+    fn buttons(
+        ui: &mut Ui,
+        current: Option<&Preset>,
+        edited: bool,
+        is_user: bool,
+        actions: &mut Vec<Action>,
+    ) {
         let restore = ui
             .add_enabled(edited && current.is_some(), Button::new("Restore"))
             .on_hover_text("Put the preset back as it was");
@@ -259,13 +298,6 @@ impl PresetMenu {
             && let Some(c) = current
         {
             actions.push(Action::Delete(c.id.clone()));
-        }
-
-        if let Some(message) = self.visible_message(presets) {
-            let p = theme::palette(ui.ctx());
-            let colour = if message.kind == MessageKind::Error { p.danger } else { p.text_muted };
-            let shown = ui.label(RichText::new(&message.text).color(colour));
-            kit::live_polite(ui, &shown);
         }
     }
 

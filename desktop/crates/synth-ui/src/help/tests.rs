@@ -108,7 +108,7 @@ fn an_active_experiment_offers_ab_play_and_undo() {
 #[test]
 fn glossary_terms_carry_their_definition_and_help_links_open_entries() {
     let mut h = harness("filter");
-    let term = h.get_by_role_and_label(Role::Button, "cutoff");
+    let term = h.get_by_role_and_label(Role::Button, "cutoff, definition");
     assert!(term.value().is_some_and(|v| v.starts_with("Cutoff.")), "{:?}", term.value());
 
     h.get_by_label("Plucked Bass").click();

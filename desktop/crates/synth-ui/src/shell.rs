@@ -36,10 +36,20 @@ pub const OUTPUT_STRIP_WIDTH: f32 = 440.0;
 pub const HELP_BUTTON_LABEL: &str = "Help drawer";
 
 /// The width the Help button needs at the end of the top bar.
-const HELP_BUTTON_ROOM: f32 = 56.0;
+pub const HELP_BUTTON_ROOM: f32 = 56.0;
 
 /// The pinned band's height before it has been measured.
 const PINNED_HEIGHT_GUESS: f32 = 160.0;
+
+fn overflow_id() -> Id {
+    Id::unique("synth-ui::shell::tab-overflow")
+}
+
+/// How much taller the tab body's content was than the room for it, last frame: above zero the tab
+/// scrolls.
+pub fn tab_body_overflow(ctx: &Context) -> f32 {
+    ctx.data(|d| d.get_temp(overflow_id())).unwrap_or(0.0)
+}
 
 /// The audio state shown by the top bar's audio button (JS `AudioButton`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -242,7 +252,11 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
         Panel::top("menu-bar").show(ui, |ui| menu_bar(ui, *model, &mut actions));
     }
     Panel::top("top-bar").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        // Groups of different heights share the row, so they are aligned at the top: centring
+        // each on the row as it grows would stack their offsets and make the bar taller.
+        let row = Layout::left_to_right(Align::Min).with_main_wrap(true);
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(width, ui.spacing().interact_size.y), row, |ui| {
             ui.heading("Synth Lab");
             let label = model.audio.button_label();
             let button = Button::selectable(model.audio == AudioStatus::On, label);
@@ -263,7 +277,7 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
             if ui.available_size_before_wrap().x < HELP_BUTTON_ROOM {
                 ui.end_row();
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 let help = ui.button("Help");
                 help.widget_info(|| {
                     WidgetInfo::selected(Role::Button, true, model.help_open, HELP_BUTTON_LABEL)
@@ -305,10 +319,13 @@ fn body_and_pinned(ui: &mut Ui, model: ShellModel, slots: &mut dyn ShellSlots) {
     let body = Rect::from_min_max(area.min, pos2(split_x, split_y));
     let mut child = ui.new_child(UiBuilder::new().id_salt("shell-body").max_rect(body));
     CentralPanel::default().show(&mut child, |ui| {
-        ScrollArea::vertical().id_salt("tab-body").auto_shrink([false, false]).show(ui, |ui| {
+        let tabs = ScrollArea::vertical().id_salt("tab-body").auto_shrink([false, false]);
+        let out = tabs.show(ui, |ui| {
             slots.tab_body(ui, model.tab);
             crate::kit::reveal_focused(ui);
         });
+        let overflow = out.content_size.y - out.inner_rect.height();
+        ui.ctx().data_mut(|d| d.insert_temp(overflow_id(), overflow));
     });
     if beside {
         let drawer = Rect::from_min_max(pos2(split_x, area.min.y), pos2(area.max.x, split_y));

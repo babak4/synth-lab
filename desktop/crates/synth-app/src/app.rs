@@ -734,6 +734,10 @@ struct Slots<'a> {
     reset_clip: bool,
 }
 
+/// The narrowest and widest an audio error is shown in the top bar; the rest shows on hover.
+const ERROR_MIN_WIDTH: f32 = 80.0;
+const ERROR_MAX_WIDTH: f32 = 240.0;
+
 impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
         // Each group moves to the next row as a whole when the window has no room for it.
@@ -753,10 +757,16 @@ impl ShellSlots for Slots<'_> {
             }
         });
         if let Some(error) = self.audio_error {
-            kit::unbroken(ui, "audio-error", |ui| {
-                let shown = ui.colored_label(synth_ui::theme::palette(ui.ctx()).danger, error);
-                kit::live_polite(ui, &shown);
-            });
+            // Cut to what is left of the row, on a new one if that is too little to read.
+            let mut room = ui.available_size_before_wrap().x - shell::HELP_BUTTON_ROOM;
+            if room < ERROR_MIN_WIDTH {
+                ui.end_row();
+                room = ERROR_MAX_WIDTH;
+            }
+            let colour = synth_ui::theme::palette(ui.ctx()).danger;
+            let text = egui::RichText::new(error).color(colour);
+            let shown = kit::short_label(ui, text, room.min(ERROR_MAX_WIDTH));
+            kit::live_polite(ui, &shown);
         }
     }
 

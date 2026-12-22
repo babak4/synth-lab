@@ -6,8 +6,8 @@
 //! that wraps on from where the previous one ended, so a paragraph reads as one flow while links
 //! and terms stay separate widgets.
 
-use egui::{Frame, Margin, RichText, Role, Sense, Stroke, TextWrapMode, Ui, WidgetInfo};
-use synth_content::{Block, Glossary, Inline};
+use egui::{Frame, Margin, Response, RichText, Role, Sense, Stroke, TextWrapMode, Ui, WidgetInfo};
+use synth_content::{Block, HelpContent, Inline};
 
 use super::diagrams;
 use crate::theme;
@@ -92,8 +92,26 @@ fn styled(run: &Run<'_>, size: f32) -> RichText {
     text
 }
 
+/// A link to the entry `target`, which is recorded as the node's identifier (not read aloud).
+pub(crate) fn entry_link(ui: &mut Ui, text: RichText, target: &str) -> Response {
+    // Kept on one line: egui makes each further line of a link that wraps a widget of its own,
+    // which would be a Tab stop with no name.
+    let wrap = ui.style().wrap_mode;
+    ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+    let response = ui.add(egui::Link::new(text));
+    ui.style_mut().wrap_mode = wrap;
+    ui.ctx().accesskit_node_builder(response.id, |b| b.set_author_id(target));
+    response
+}
+
+/// What a link in running text is called: its words, or, where they are only part of the entry's
+/// title ("mix" for "Delay mix"), the title, since one page links to several of them.
+fn link_name<'a>(text: &'a str, title: &'a str) -> &'a str {
+    if title.to_lowercase().contains(&text.to_lowercase()) { title } else { text }
+}
+
 /// Draws inline nodes; returns the entry a clicked `help:` link asks to open.
-pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<String> {
+pub fn inline(ui: &mut Ui, nodes: &[Inline], content: &HelpContent) -> Option<String> {
     let mut open = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -103,7 +121,7 @@ pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<Stri
             match run.href {
                 Some(href) if href.starts_with("term:") => {
                     let key = &href["term:".len()..];
-                    match glossary.get(key) {
+                    match content.glossary.get(key) {
                         Some(term) => {
                             // Kept on one line: egui makes each further line of a label that
                             // wraps a widget of its own, which would be a Tab stop with no name.
@@ -112,8 +130,10 @@ pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<Stri
                                 .sense(Sense::click());
                             let response = ui.add(label);
                             let tip = format!("{}. {}", term.term, term.definition);
+                            // Said to be a definition, apart from a link of the same word.
                             response.widget_info(|| {
-                                let mut info = WidgetInfo::labeled(Role::Button, true, &run.text);
+                                let name = format!("{}, definition", run.text);
+                                let mut info = WidgetInfo::labeled(Role::Button, true, name);
                                 info.current_text_value = Some(tip.clone());
                                 info
                             });
@@ -130,7 +150,11 @@ pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<Stri
                     }
                 }
                 Some(href) => {
-                    let response = ui.add(egui::Link::new(text.color(p.accent)));
+                    let target = help_target(href).unwrap_or(href);
+                    let response = entry_link(ui, text.color(p.accent), target);
+                    let title = content.entry(target).map(|e| e.front.title.as_str());
+                    let name = link_name(&run.text, title.unwrap_or(&run.text));
+                    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, name));
                     if response.clicked() {
                         open = help_target(href).map(str::to_owned);
                     }
@@ -158,7 +182,7 @@ impl AfterSection for () {
 pub fn blocks(
     ui: &mut Ui,
     blocks: &[Block],
-    glossary: &Glossary,
+    content: &HelpContent,
     after: &mut dyn AfterSection,
 ) -> Option<String> {
     let mut open = None;
@@ -181,7 +205,7 @@ pub fn blocks(
                 response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &text));
             }
             Block::Paragraph(nodes) => {
-                open = inline(ui, nodes, glossary).or(open);
+                open = inline(ui, nodes, content).or(open);
             }
             Block::Quote(nodes) => {
                 let p = theme::palette(ui.ctx());
@@ -191,7 +215,7 @@ pub fn blocks(
                     .show(ui, |ui| {
                         let rect = ui.max_rect();
                         ui.painter().vline(rect.left() - 6.0, rect.y_range(), Stroke::new(3.0, p.border));
-                        open = inline(ui, nodes, glossary).or(open.take());
+                        open = inline(ui, nodes, content).or(open.take());
                     });
             }
             Block::List { ordered, items } => {
@@ -200,7 +224,7 @@ pub fn blocks(
                         let marker = if *ordered { format!("{}.", i + 1) } else { "•".to_owned() };
                         ui.label(RichText::new(marker).size(theme::font::BODY));
                         ui.vertical(|ui| {
-                            open = inline(ui, item, glossary).or(open.take());
+                            open = inline(ui, item, content).or(open.take());
                         });
                     });
                 }
@@ -219,6 +243,13 @@ mod tests {
     use synth_content::parse_inline;
 
     use super::*;
+
+    #[test]
+    fn a_link_that_is_part_of_its_title_is_called_by_the_title() {
+        assert_eq!(link_name("mix", "Delay mix"), "Delay mix");
+        assert_eq!(link_name("Envelope amount", "Filter envelope amount"), "Filter envelope amount");
+        assert_eq!(link_name("the filter's slope", "Filter type"), "the filter's slope");
+    }
 
     #[test]
     fn runs_flatten_nesting_and_keep_links_separate() {

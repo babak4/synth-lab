@@ -116,7 +116,7 @@ fn header(ui: &mut Ui, help: &HelpStore, current: &str, actions: &mut Vec<HelpAc
 
 fn link(ui: &mut Ui, text: &str, id: &str, actions: &mut Vec<HelpAction>) {
     let p = theme::palette(ui.ctx());
-    if ui.add(egui::Link::new(RichText::new(text).color(p.accent))).clicked() {
+    if render::entry_link(ui, RichText::new(text).color(p.accent), id).clicked() {
         actions.push(HelpAction::Open(id.to_owned()));
     }
 }
@@ -156,9 +156,9 @@ impl render::AfterSection for TryThisCards<'_, '_> {
 fn entry_body(ui: &mut Ui, model: &DrawerModel<'_>, entry: &HelpEntry, actions: &mut Vec<HelpAction>) {
     let opened = if entry.front.kind == EntryKind::Section {
         let mut cards = TryThisCards { model, entry, actions: &mut *actions };
-        render::blocks(ui, &entry.blocks, &model.content.glossary, &mut cards)
+        render::blocks(ui, &entry.blocks, model.content, &mut cards)
     } else {
-        render::blocks(ui, &entry.blocks, &model.content.glossary, &mut ())
+        render::blocks(ui, &entry.blocks, model.content, &mut ())
     };
     if let Some(id) = opened {
         actions.push(HelpAction::Open(id));

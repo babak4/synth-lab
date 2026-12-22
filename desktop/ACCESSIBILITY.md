@@ -14,10 +14,17 @@ project panel, its questions and dialogs, the help drawer (beside the tab and ov
 choice lists open, at the default and the smallest window size. In each state:
 
 - every control has a name, a role that says what it is and, where it has one, a value;
-- no two controls in one region share a name (track rows are named groups, "Track row 2: Bass");
+- every control can be reached from the keyboard (the exceptions are under "Left out on purpose");
+- no two controls in one region share a name (track rows are named groups, "Track row 2: Bass"),
+  except links of one name that lead to one place, which is checked on every help entry;
 - Tab reaches every control, comes round again without a trap, and Shift+Tab is its reverse;
 - Tab follows the reading order: menus, top bar, tabs, tab body, help drawer, keyboard and output;
 - the focused control has a ring of the focus colour, on screen (the app scrolls to it).
+
+Layout is checked at 1280×800 and 1280×720: the top bar is one row whatever it shows, so an edit
+moves nothing, and no tab scrolls (the piano roll runs some 14 px past, as it did before the
+accessibility work). A long message is cut short, in full on hover and to a screen reader, and
+pushes nothing off the window at its normal or smallest width.
 
 Status text is in polite live regions: the piano roll status line, the autosave status and notice,
 preset and project messages, audio errors, a value that could not be read, and the audio state.
@@ -36,12 +43,18 @@ The desktop app differs from the JS app in how it uses them:
 | Part | Desktop |
 | --- | --- |
 | Toggle lamp when off | a hollow ring in `text-muted` (lit and unlit fills were 1.7:1 apart) |
-| Piano roll notes | edged in `text-muted`, selected ones in `text`, twice as wide |
+| Piano roll notes | edged in `text-muted` (from 4 px), selected ones in `text`, twice as wide |
 | Weak text | `text-muted`, not egui's faded text colour |
 | On-screen keys | fixed colours in `theme::piano_keys`: a held key is teal `#0f8b8b` |
 
 ### Left out on purpose
 
+- The on-screen piano keys are not Tab stops: 88 of them would bury everything else, and the
+  computer keyboard plays the notes. A screen reader can press them.
+- The options of a segmented control and the tabs share one Tab stop each; the arrow keys reach
+  the rest.
+- Piano roll notes under 4 px wide or high have no edge, which would hide their colour and
+  velocity. Zoom in to see them edged.
 - egui's scroll bars have no accessible name and are not Tab stops; everything in a scroll area is
   reached with Tab, which scrolls to it.
 - "Notes playing" and "Keyboard live" are not live regions: they would talk over the playing.

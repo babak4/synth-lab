@@ -76,6 +76,13 @@ fn alpha(c: Color32, a: f64) -> Color32 {
     c.gamma_multiply(a.clamp(0.0, 1.0) as f32)
 }
 
+/// Whether a note `w` by `h` is big enough for an edge: on a smaller one the two sides of the edge
+/// would cover the fill, which shows the track's colour and the velocity.
+fn edged(w: f64, h: f64) -> bool {
+    const MIN_EDGED: f64 = 4.0;
+    w >= MIN_EDGED && h >= MIN_EDGED
+}
+
 /// The edge of a note. A track colour (and a soft note's faint fill) need not stand out from the
 /// grid, so the edge is what does, at 3:1 or better; a selected note's is twice as wide.
 fn note_outline(p: &Palette, selected: bool) -> Stroke {
@@ -176,7 +183,7 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, p: &Palette, scene: &Scene<'_
             stats.selected_notes += 1;
             gp.rect_filled(nr, 0.0, alpha(Color32::WHITE, 0.35));
             gp.rect_stroke(nr.shrink(1.0), 0.0, note_outline(p, true), StrokeKind::Inside);
-        } else {
+        } else if edged(r.w, r.h) {
             gp.rect_stroke(nr, 0.0, note_outline(p, false), StrokeKind::Inside);
         }
         if r.w >= 14.0 && r.h >= 6.0 {
@@ -361,6 +368,17 @@ mod tests {
                     assert!(ratio >= 3.0, "{name} {state} on {ground}: {ratio:.2}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_tiny_note_has_no_edge_over_its_fill() {
+        assert!(!edged(3.9, 10.0));
+        assert!(!edged(10.0, 3.9));
+        for (w, h) in [(4.0, 4.0), (24.0, 8.0)] {
+            assert!(edged(w, h));
+            let both_sides = 2.0 * f64::from(note_outline(&LIGHT, false).width);
+            assert!(w > both_sides && h > both_sides);
         }
     }
 

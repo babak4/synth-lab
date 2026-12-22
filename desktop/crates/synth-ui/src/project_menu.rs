@@ -31,7 +31,9 @@ use crate::theme;
 pub const PROJECT_BUTTON_LABEL: &str = "Project";
 /// The accessible name of the project name field.
 pub const PROJECT_NAME_LABEL: &str = "Project name";
-/// The accessible name of the autosave status beside the button.
+/// The widest the autosave notice is shown; the rest of it shows on hover.
+const NOTICE_WIDTH: f32 = 110.0;
+/// The accessible name of the autosave status by the button.
 pub const AUTOSAVE_STATUS_LABEL: &str = "Autosave status";
 /// The accessible name of the path field in Open.
 pub const OPEN_FIELD_LABEL: &str = "Open a project file";
@@ -249,6 +251,14 @@ impl ProjectMenu {
     }
 
     fn bar(&mut self, ui: &mut Ui, persistence: &Persistence, actions: &mut Vec<Action>) {
+        // The status goes under the button, so the top bar fits on one row.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            self.status_lines(ui, persistence, actions);
+        });
+    }
+
+    fn status_lines(&mut self, ui: &mut Ui, persistence: &Persistence, actions: &mut Vec<Action>) {
         let button = ui.selectable_label(self.panel_open, PROJECT_BUTTON_LABEL);
         if button.clicked() {
             actions.push(Action::TogglePanel);
@@ -262,12 +272,14 @@ impl ProjectMenu {
         };
         kit::status_text(ui, AUTOSAVE_STATUS_LABEL, RichText::new(text).small().color(colour), None);
         if let Some(notice) = persistence.notice() {
-            let shown = ui.label(RichText::new(notice).small().color(p.danger));
-            kit::live_polite(ui, &shown);
-            shown.on_hover_text(notice);
-            if ui.small_button("\u{d7}").accessible_name("Dismiss project notice").clicked() {
-                actions.push(Action::DismissNotice);
-            }
+            ui.horizontal(|ui| {
+                let text = RichText::new(notice).small().color(p.danger);
+                let shown = kit::short_label(ui, text, NOTICE_WIDTH);
+                kit::live_polite(ui, &shown);
+                if ui.small_button("\u{d7}").accessible_name("Dismiss project notice").clicked() {
+                    actions.push(Action::DismissNotice);
+                }
+            });
         }
     }
 

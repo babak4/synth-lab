@@ -8,8 +8,8 @@
 use std::f32::consts::PI;
 
 use egui::{
-    Event, Id, Key, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2, Widget, WidgetInfo, accesskit,
-    epaint::PathStroke,
+    Align, Direction, Event, Id, Key, Layout, Pos2, Response, Sense, Shape, Stroke, Ui, Vec2, Widget,
+    WidgetInfo, accesskit, epaint::PathStroke,
 };
 use synth_core::params::scale::{format_value, value_to_norm};
 use synth_core::params::{Continuous, ParamDef, ParamId, ParamValue};
@@ -43,13 +43,14 @@ struct Control<'a> {
     value: &'a mut f64,
     help: bool,
     disabled: bool,
+    compact: bool,
 }
 
 impl<'a> Control<'a> {
     fn new(param: ParamId, value: &'a mut f64) -> Self {
         let def = param.def();
         assert!(def.continuous().is_some(), "{param} is not a continuous parameter");
-        Self { def, value, help: true, disabled: false }
+        Self { def, value, help: true, disabled: false, compact: false }
     }
 }
 
@@ -88,6 +89,12 @@ impl<'a> Slider<'a> {
         self.0.disabled = disabled;
         self
     }
+
+    /// Caption, track and readout side by side, for a row with little height to spare.
+    pub fn compact(mut self) -> Self {
+        self.0.compact = true;
+        self
+    }
 }
 
 impl Widget for Knob<'_> {
@@ -107,17 +114,20 @@ fn control_id(ui: &Ui, def: &ParamDef) -> Id {
 }
 
 fn show(ui: &mut Ui, control: Control<'_>, body: Body) -> Response {
-    let Control { def, value, help, disabled } = control;
+    let Control { def, value, help, disabled, compact } = control;
     let c = def.continuous().expect("checked in new");
     let id = control_id(ui, def);
     let readout_id = id.with("readout");
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = theme::space::XS;
+    let direction = if compact { Direction::LeftToRight } else { Direction::TopDown };
+    let layout = Layout::from_main_dir_and_cross_align(direction, Align::Min);
+    let layout = if compact { layout.with_cross_align(Align::Center) } else { layout };
+    ui.allocate_ui_with_layout(Vec2::ZERO, layout, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(theme::space::XS);
         let enabled = ui.is_enabled() && !disabled;
         super::caption(ui, def.short_label.unwrap_or(def.label), help.then_some((def.help_id, def.label)));
         let mut response = match body {
             Body::Dial => dial(ui, id, c, value, enabled),
-            Body::Track => track(ui, id, c, value, enabled),
+            Body::Track => track(ui, id, c, value, if compact { COMPACT_TRACK } else { TRACK }, enabled),
         };
         if response.has_focus() && enabled && !super::take_keys(ui, |k| k == Key::Enter).is_empty() {
             NumericReadout::edit(ui.ctx(), readout_id);
@@ -274,8 +284,12 @@ fn polar(centre: Pos2, r: f32, deg: f32) -> Pos2 {
     centre + Vec2::new(r * rad.cos(), r * rad.sin())
 }
 
-fn track(ui: &mut Ui, id: Id, c: &Continuous, value: &mut f64, enabled: bool) -> Response {
-    let size = Vec2::new(120.0, 20.0);
+/// The slider track's length, and its length in a compact slider.
+const TRACK: f32 = 120.0;
+const COMPACT_TRACK: f32 = 80.0;
+
+fn track(ui: &mut Ui, id: Id, c: &Continuous, value: &mut f64, length: f32, enabled: bool) -> Response {
+    let size = Vec2::new(length, 20.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut response = ui.interact(rect, id, sense(enabled));
     let inner = rect.shrink2(Vec2::new(8.0, 0.0));

@@ -29,6 +29,8 @@ struct Seen {
     value: Option<String>,
     number: Option<(f64, Option<f64>, Option<f64>)>,
     toggled: bool,
+    /// Where a help link goes.
+    target: Option<String>,
     focusable: bool,
     disabled: bool,
     /// The nearest named or grouping ancestors, outermost first.
@@ -55,6 +57,7 @@ fn see(node: &Node<'_>, region: &[String]) -> Seen {
         value: n.value(),
         number: n.numeric_value().map(|v| (v, n.min_numeric_value(), n.max_numeric_value())),
         toggled: n.toggled().is_some() || n.is_selected().is_some(),
+        target: n.data().author_id().map(str::to_owned),
         focusable: n.data().supports_action(Action::Focus),
         disabled: n.is_disabled(),
         region: region.to_vec(),
@@ -112,18 +115,40 @@ fn is_control(n: &Seen) -> bool {
         )
 }
 
-/// Names, roles and values of every control, and no name twice in one region.
+/// Whether the node is one of the on-screen piano's keys, which are named by their notes. They are
+/// no Tab stops: the computer keyboard plays the notes.
+fn is_screen_key(n: &Seen) -> bool {
+    let mut chars = n.name.chars().peekable();
+    n.role == Role::Button && chars.next().is_some_and(|c| ('A'..='G').contains(&c)) && {
+        chars.next_if_eq(&'#');
+        chars.next_if_eq(&'-');
+        chars.next().is_some_and(|c| c.is_ascii_digit()) && chars.next().is_none()
+    }
+}
+
+/// Whether the arrow keys get to the node from the one of its group that Tab stops at.
+fn reached_by_arrows(n: &Seen, all: &[Seen]) -> bool {
+    matches!(n.role, Role::RadioButton | Role::Tab)
+        && all.iter().any(|other| other.focusable && other.role == n.role && other.region == n.region)
+}
+
+/// Names, roles and values of every control, no name twice in one region, and nothing that the
+/// keyboard cannot get to.
 fn check_tree(state: &str, h: &App, problems: &mut Vec<String>) {
-    let mut names: HashMap<(Vec<String>, String), Role> = HashMap::new();
-    for n in nodes(h).iter().filter(|n| is_control(n)) {
+    let mut names: HashMap<(Vec<String>, String), (Role, Option<String>)> = HashMap::new();
+    let all = nodes(h);
+    for n in all.iter().filter(|n| is_control(n)) {
         let mut wrong = |what: &str| {
             problems.push(format!(
-                "{state}: {what}: {:?} {:?} at {:?} in {:?}",
-                n.role, n.name, n.bounds, n.region
+                "{state}: {what}: {:?} {:?} to {:?} at {:?} in {:?}",
+                n.role, n.name, n.target, n.bounds, n.region
             ));
         };
         if n.name.trim().is_empty() {
             wrong("no name");
+        }
+        if !n.focusable && !n.disabled && !is_screen_key(n) && !reached_by_arrows(n, &all) {
+            wrong("cannot be reached from the keyboard");
         }
         match n.role {
             Role::Slider => {
@@ -149,9 +174,14 @@ fn check_tree(state: &str, h: &App, problems: &mut Vec<String>) {
             Role::Group if n.name.starts_with("Piano roll grid") => {}
             _ => wrong("a control with a role that does not say what it is"),
         }
-        // A link may be repeated in running text; `help_links_with_one_name_go_to_one_place`
-        // holds the repeats to one target.
-        if n.role != Role::Link && names.insert((n.region.clone(), n.name.clone()), n.role).is_some() {
+        if n.role == Role::Link && n.target.is_none() {
+            wrong("a link that does not say where it goes");
+        }
+        // A link may be repeated in running text, as long as each goes to the same place.
+        let this = (n.role, n.target.clone());
+        if let Some(other) = names.insert((n.region.clone(), n.name.clone()), this.clone())
+            && !(n.role == Role::Link && other == this)
+        {
             wrong("two controls with one name in a region");
         }
     }
@@ -273,7 +303,11 @@ fn set_param(h: &mut App, id: ParamId, value: synth_core::params::ParamValue) {
     h.run_steps(4);
 }
 
-fn audit(state: &str, h: &mut App, problems: &mut Vec<String>) {
+/// Audits the window as it is, after checking that it is in the state meant: `open` is a node
+/// that is only there when it is.
+fn audit(state: &str, open: (Role, &str), h: &mut App, problems: &mut Vec<String>) {
+    let (role, name) = open;
+    assert!(h.query_all_by_role_and_label(role, name).next().is_some(), "{state}: no {role:?} {name:?}");
     check_tree(state, h, problems);
     check_keyboard(state, h, problems);
 }
@@ -282,13 +316,24 @@ fn assert_clean(problems: &[String]) {
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
+/// A control that only `tab` has.
+fn only_on(tab: TabId) -> (Role, &'static str) {
+    match tab {
+        TabId::Sound => (Role::Button, "Help: Oscillators"),
+        TabId::Shape => (Role::Button, "Help: Filter"),
+        TabId::Modulation => (Role::Button, "Help: LFO"),
+        TabId::Effects => (Role::Button, "Help: Distortion"),
+        TabId::Composition => (Role::Button, "Add track"),
+    }
+}
+
 #[test]
 fn every_tab() {
     let (mut h, dir) = app("a11y-tabs");
     let mut problems = Vec::new();
     for tab in TABS {
         show_tab(&mut h, tab);
-        audit(tab.label(), &mut h, &mut problems);
+        audit(tab.label(), only_on(tab), &mut h, &mut problems);
     }
     assert_clean(&problems);
     let _ = std::fs::remove_dir_all(&dir);
@@ -301,15 +346,17 @@ fn the_tabs_with_their_other_controls() {
     let mut problems = Vec::new();
     set_param(&mut h, ParamId::LfoSync, Bool(true));
     show_tab(&mut h, TabId::Modulation);
-    audit("synced LFO", &mut h, &mut problems);
+    let division = ParamId::LfoDivision.def().label;
+    audit("synced LFO", (Role::ComboBox, division), &mut h, &mut problems);
     h.get_by_role_and_label(Role::ComboBox, ParamId::LfoDivision.def().label).click_accesskit();
     h.run_steps(4);
-    audit("LFO division list", &mut h, &mut problems);
+    audit("LFO division list", (Role::Button, "1/16"), &mut h, &mut problems);
     h.key_press(Key::Escape);
     h.run_steps(3);
     set_param(&mut h, ParamId::DelaySync, Bool(true));
     show_tab(&mut h, TabId::Effects);
-    audit("synced delay", &mut h, &mut problems);
+    let division = ParamId::DelayDivision.def().label;
+    audit("synced delay", (Role::ComboBox, division), &mut h, &mut problems);
 
     show_tab(&mut h, TabId::Composition);
     // Two tracks with one name: their rows still tell them apart.
@@ -317,10 +364,10 @@ fn the_tabs_with_their_other_controls() {
     let id = h.state().editor.project.selected_track_id().to_owned();
     h.state_mut().editor.project.rename_track(&id, "Track 1");
     h.run_steps(4);
-    audit("two tracks", &mut h, &mut problems);
+    audit("two tracks", (Role::Group, "Track row 2: Track 1"), &mut h, &mut problems);
     h.get_by_role_and_label(Role::ComboBox, "Snap").click_accesskit();
     h.run_steps(4);
-    audit("snap list", &mut h, &mut problems);
+    audit("snap list", (Role::Button, "1/32 triplet"), &mut h, &mut problems);
     assert_clean(&problems);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -329,10 +376,14 @@ fn the_tabs_with_their_other_controls() {
 fn every_menu() {
     let (mut h, dir) = app("a11y-menus");
     let mut problems = Vec::new();
-    for (title, _) in shell::MENUS {
+    for (title, items) in shell::MENUS {
         // "Help" is the last menu's name and nothing else's.
         press(&mut h, title);
-        audit(&format!("{title} menu"), &mut h, &mut problems);
+        let item = items.last().unwrap().label();
+        let open = h.query_all_by_label_contains(item).next().is_some();
+        assert!(open, "the {title} menu is not open: no {item:?}");
+        check_tree(&format!("{title} menu"), &h, &mut problems);
+        check_keyboard(&format!("{title} menu"), &mut h, &mut problems);
         h.key_press(Key::Escape);
         h.run_steps(3);
     }
@@ -345,19 +396,20 @@ fn the_preset_list_and_dialogs() {
     let (mut h, dir) = app("a11y-presets");
     let mut problems = Vec::new();
     press(&mut h, "Save as…");
-    audit("save preset", &mut h, &mut problems);
+    audit("save preset", (Role::Window, "Save preset as"), &mut h, &mut problems);
     press(&mut h, "Save");
     // A preset of the user's own adds Rename and Delete.
-    audit("user preset", &mut h, &mut problems);
+    audit("user preset", (Role::Button, "Delete"), &mut h, &mut problems);
     h.get_by_role_and_label(Role::ComboBox, synth_ui::presets::PRESET_SELECT_LABEL).click_accesskit();
     h.run_steps(4);
-    audit("preset list", &mut h, &mut problems);
+    audit("preset list", (Role::Button, "Acid Squelch"), &mut h, &mut problems);
     h.key_press(Key::Escape);
     h.run_steps(3);
-    for (button, state) in [("Rename…", "rename preset"), ("Import…", "import"), ("Export…", "export")]
+    for (button, window) in
+        [("Rename…", "Rename preset"), ("Import…", "Import preset"), ("Export…", "Export preset")]
     {
         press(&mut h, button);
-        audit(state, &mut h, &mut problems);
+        audit(window, (Role::Window, window), &mut h, &mut problems);
         press(&mut h, "Cancel");
     }
     assert_clean(&problems);
@@ -369,18 +421,18 @@ fn the_project_panel_and_dialogs() {
     let (mut h, dir) = app("a11y-project");
     let mut problems = Vec::new();
     press(&mut h, synth_ui::project_menu::PROJECT_BUTTON_LABEL);
-    audit("project panel", &mut h, &mut problems);
-    for (button, state) in [("Open file…", "open project"), ("Save as…", "save project")] {
+    audit("project panel", (Role::Button, "Open file…"), &mut h, &mut problems);
+    for (button, window) in [("Open file…", "Open project"), ("Save as…", "Save project as")] {
         // The preset bar has a "Save as…" too; the panel's is the one in its window.
         let n = h.get_all_by_role_and_label(Role::Button, button).last().unwrap();
         n.click_accesskit();
         h.run_steps(4);
-        audit(state, &mut h, &mut problems);
+        audit(window, (Role::Window, window), &mut h, &mut problems);
         press(&mut h, "Cancel");
     }
     h.state_mut().editor.project.set_tempo(97.0);
     press(&mut h, "New project");
-    audit("discard question", &mut h, &mut problems);
+    audit("discard question", (Role::Button, "Start new project"), &mut h, &mut problems);
     // The question about a file opened from Finder.
     let path = dir.join("song.synthlab.json");
     let project = synth_core::contracts::Project::default();
@@ -389,8 +441,8 @@ fn the_project_panel_and_dialogs() {
     let app = h.state_mut();
     app.project_menu.open_requested(&path, &mut app.editor.project, &mut app.project_file);
     h.run_steps(4);
-    h.get_by_label(synth_ui::project_menu::DISCARD_AND_OPEN_LABEL);
-    audit("open file question", &mut h, &mut problems);
+    let answer = (Role::Button, synth_ui::project_menu::DISCARD_AND_OPEN_LABEL);
+    audit("open file question", answer, &mut h, &mut problems);
     assert_clean(&problems);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -400,19 +452,140 @@ fn the_help_drawer() {
     let (mut h, dir) = app("a11y-help");
     let mut problems = Vec::new();
     press(&mut h, shell::HELP_BUTTON_LABEL);
-    audit("help index", &mut h, &mut problems);
-    for id in ["filter", "filter-cutoff", "oscillators", "lfo", "keyboard"] {
+    audit("help index", (Role::Link, "Filter cutoff"), &mut h, &mut problems);
+    for (id, title) in [
+        ("filter", "Filter"),
+        ("filter-cutoff", "Filter cutoff"),
+        ("oscillators", "Oscillators"),
+        ("lfo", "LFO and modulation"),
+        ("keyboard", "Keyboard"),
+    ] {
         h.state_mut().open_help(id);
         h.run_steps(4);
-        audit(&format!("help on {id}"), &mut h, &mut problems);
+        audit(&format!("help on {id}"), (Role::Heading, title), &mut h, &mut problems);
     }
     h.state_mut().open_help("filter");
     h.run_steps(4);
     h.get_all_by_label("Set it up").next().unwrap().click_accesskit();
     h.run_steps(4);
-    audit("an experiment under way", &mut h, &mut problems);
+    let heard = (Role::Button, "A/B: now hearing the experiment (B)");
+    audit("an experiment under way", heard, &mut h, &mut problems);
     assert_clean(&problems);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every entry of the help, not only those audited above.
+#[test]
+fn help_links_with_one_name_go_to_one_place() {
+    let (mut h, dir) = app("a11y-links");
+    press(&mut h, shell::HELP_BUTTON_LABEL);
+    let mut entries: Vec<String> = nodes(&h).into_iter().filter_map(|n| n.target).collect();
+    entries.sort();
+    entries.dedup();
+    assert!(entries.len() > 50, "the index links to {} entries", entries.len());
+    let mut problems = Vec::new();
+    check_tree("help index", &h, &mut problems);
+    let mut seen = HashSet::new();
+    for id in &entries {
+        h.state_mut().open_help(id);
+        h.run_steps(3);
+        check_tree(&format!("help on {id}"), &h, &mut problems);
+        let links: Vec<(String, Option<String>)> =
+            nodes(&h).into_iter().filter(|n| n.role == Role::Link).map(|n| (n.name, n.target)).collect();
+        seen.insert(links);
+    }
+    // The drawer did move from entry to entry.
+    assert!(seen.len() > 10, "{} different sets of links", seen.len());
+    assert_clean(&problems);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The top of the tab bar, which is the height of everything above the tabs.
+fn tabs_top(h: &App) -> f32 {
+    h.get_by_role_and_label(Role::Tab, TabId::Sound.label()).rect().top()
+}
+
+/// At base 0846980 the piano roll ran 14 px past the window at these sizes; the other tabs fitted.
+const COMPOSITION_OVERFLOW_AT_BASE: f32 = 15.0;
+
+/// At 1280 wide the top bar is one row, whatever it says, so no edit moves what is below it, and
+/// the tabs do not scroll.
+#[test]
+fn every_tab_fits_the_window_and_an_edit_moves_nothing() {
+    use synth_core::params::ParamValue::Number;
+    for height in [800.0, 720.0] {
+        let (mut h, dir) = app("a11y-fit");
+        h.set_size(egui::vec2(1280.0, height));
+        h.run_steps(4);
+        let top = tabs_top(&h);
+        let mut problems = Vec::new();
+        for state in ["unedited", "edited", "a user preset, edited and saved"] {
+            match state {
+                "unedited" => {}
+                "edited" => set_param(&mut h, ParamId::FilterCutoff, Number(500.0)),
+                _ => {
+                    press(&mut h, "Save as…");
+                    press(&mut h, "Save");
+                    set_param(&mut h, ParamId::FilterCutoff, Number(700.0));
+                    let app = h.state_mut();
+                    app.persistence.flush(&app.editor.project, std::time::Instant::now());
+                    h.run_steps(4);
+                    h.get_by_role_and_label(Role::Button, "Delete");
+                    assert_announced(&h, "Saved");
+                }
+            }
+            if state != "unedited" {
+                h.get_by_label("edited");
+            }
+            for tab in TABS {
+                show_tab(&mut h, tab);
+                let over = shell::tab_body_overflow(&h.ctx);
+                let allowed = if tab == TabId::Composition { COMPOSITION_OVERFLOW_AT_BASE } else { 0.0 };
+                if over > allowed {
+                    problems.push(format!("{height} {state}: {} scrolls by {over}", tab.label()));
+                }
+                if (tabs_top(&h) - top).abs() > 0.5 {
+                    problems.push(format!("{height} {state}: the top bar is {} taller", tabs_top(&h) - top));
+                }
+            }
+            let audio = h.get_by_role_and_label(Role::Button, "Audio on").rect();
+            let help = h.get_by_role_and_label(Role::Button, shell::HELP_BUTTON_LABEL).rect();
+            if (audio.top() - help.top()).abs() > 0.5 || help.right() > 1280.0 {
+                problems.push(format!("{height} {state}: Help is not at the end of the first row: {help:?}"));
+            }
+        }
+        assert_clean(&problems);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_long_message_is_cut_short_and_pushes_nothing_off_the_window() {
+    for width in [1280.0, shell::MIN_WINDOW_SIZE.x] {
+        let dir = temp_dir("a11y-long");
+        std::fs::create_dir_all(&dir).unwrap();
+        // An autosave that cannot be read leaves a notice beside the Project button.
+        std::fs::write(dir.join("project.json"), "{ not json").unwrap();
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Dismiss project notice");
+        let error = format!("no audio output device {}", "and more besides ".repeat(30));
+        h.state_mut().audio_error = Some(error.clone());
+        let missing = dir.join(format!("{}.json", "long-name-".repeat(20)));
+        let app = h.state_mut();
+        app.preset_menu.import_file(&missing, &mut app.presets, &mut app.editor.patch);
+        h.run_steps(4);
+        // In full for a screen reader, cut short on screen.
+        assert_announced(&h, &error);
+        assert_announced(&h, &"long-name-".repeat(20));
+        let screen = h.ctx.content_rect();
+        for n in nodes(&h).iter().filter(|n| is_control(n) && n.bounds.top() < tabs_top(&h)) {
+            assert!(screen.contains_rect(n.bounds), "{width}: {:?} is at {:?}", n.name, n.bounds);
+        }
+        h.get_by_role_and_label(Role::Button, shell::HELP_BUTTON_LABEL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The smallest window, and one narrow enough for the help drawer to float over the tab.
@@ -424,12 +597,12 @@ fn small_windows() {
     h.run_steps(4);
     for tab in TABS {
         show_tab(&mut h, tab);
-        audit(&format!("{} at the smallest size", tab.label()), &mut h, &mut problems);
+        audit(&format!("{} at the smallest size", tab.label()), only_on(tab), &mut h, &mut problems);
     }
     h.set_size(egui::vec2(880.0, 700.0));
     show_tab(&mut h, TabId::Shape);
     press(&mut h, shell::HELP_BUTTON_LABEL);
-    audit("help over the tab", &mut h, &mut problems);
+    audit("help over the tab", (Role::Button, "Close help"), &mut h, &mut problems);
     assert_clean(&problems);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -447,7 +620,8 @@ fn the_on_screen_keyboard_has_the_width_beside_the_output() {
 fn zone(n: &Seen, all: &[Seen]) -> u8 {
     let top_of = |name: &str| all.iter().find(|a| a.name == name).map(|a| a.bounds.top());
     let tabs = all.iter().find(|a| a.role == Role::Tab).unwrap().bounds;
-    let pinned = top_of("Notes playing").unwrap() - 12.0;
+    // The note readout is the second line of the keyboard's controls.
+    let pinned = top_of("Notes playing").unwrap() - 30.0;
     let drawer = all.iter().find(|a| a.role == Role::Complementary).map(|a| a.bounds);
     match n.role {
         Role::Tab => 2,
