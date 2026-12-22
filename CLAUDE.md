@@ -77,7 +77,8 @@ Plan and as-built notes: `docs/rust-desktop-port-plan.md` (task IDs R0.1 …). T
 
 ```bash
 make desktop                                # cargo run -p synth-app
-make desktop-check                          # cargo xtask check: rustfmt, clippy pedantic -D warnings, tests, help content, cargo deny (CI)
+make desktop-check                          # cargo xtask check: rustfmt, clippy pedantic -D warnings, tests, help content, cargo deny (CI, on Linux)
+make hooks                                  # switch on .githooks/: format check on commit, desktop check on push
 cd desktop && cargo test -p synth-dsp       # one crate
 cd desktop && cargo test -p synth-app accessibility                 # by name
 cd desktop && cargo test -p synth-audio --test bridge               # one integration test file
@@ -88,5 +89,7 @@ cd desktop && cargo xtask bundle            # universal Synth Lab.app and .dmg i
 **Crates.** `synth-core` (pure: registry, contracts, sequencer and piano-roll maths), `synth-dsp` (allocation-free DSP), `synth-audio` (cpal host, the audio thread, lock-free queues), `synth-state` (stores, persistence), `synth-content` (help), `synth-ui` (egui; must not depend on `synth-dsp` or `synth-audio`), `synth-app` (composition root: menu bar, file panels, opening files, settings), `synth-macos` (open-document Apple events), `xtask`.
 
 **Rules.** The audio thread never allocates, locks, logs or does I/O. `unsafe` only in `synth-audio` and `synth-macos`, each block with a `SAFETY:` comment; forbidden elsewhere. Do not change `synth-core::contracts` or `synth-core::params` casually (locked). macOS-only dependencies go under `[target.'cfg(target_os = "macos")'.dependencies]` with a portable fallback. Versions are pinned in `[workspace.dependencies]`. Every control needs an accessible name (`synth-app/src/app/accessibility.rs` audits the whole window). The sequencer and project model count in ticks, PPQ 960.
+
+**CI is Linux only.** macOS-only code is compiled and tested only on a Mac, by the pre-push hook or `make desktop-check`; run it there before merging changes to it.
 
 **Data** is in `~/Library/Application Support/Synth Lab/`; set `SYNTH_LAB_DATA_DIR` to a scratch folder when running the app to test it.

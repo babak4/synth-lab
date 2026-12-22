@@ -1,4 +1,6 @@
 name: Desktop (Rust)
+# Runs on Linux: macOS runners often could not be had. The macOS-only code (menu bar, file panels,
+# opening files) is compiled and tested only on a Mac, by the pre-push hook (`make hooks`).
 on:
   push:
     paths: ['desktop/**', 'src/presets/**', 'content/**', '.github/workflows/desktop.yml']
@@ -6,12 +8,16 @@ on:
     paths: ['desktop/**', 'src/presets/**', 'content/**', '.github/workflows/desktop.yml']
 jobs:
   check:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+      # Headers the audio (ALSA) and window (xkbcommon) crates build against on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libxkbcommon-dev pkg-config
       # The toolchain version comes from desktop/rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

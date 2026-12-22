@@ -93,7 +93,10 @@ cd desktop && cargo run -p synth-app --release    # optimised build
 ```bash
 cargo install cargo-deny --locked   # once; without it the check skips the licence and advisory step (CI requires it)
 make desktop-check                  # rustfmt, clippy, tests, help content check, cargo deny (what CI runs) [cd desktop && cargo xtask check]
+make hooks                          # once per clone: switch on the git hooks in .githooks/ [git config core.hooksPath .githooks]
 ```
+
+CI runs the desktop check on **Linux**, so the macOS-only code (menu bar, file panels, opening files) is compiled and tested only on a Mac. With the hooks on, a commit checks the formatting of staged Rust files, and a push that changes `desktop/`, `content/` or the factory presets runs `make desktop-check` first. Skip a hook once with `--no-verify`.
 
 No test needs an audio device or a display. Other tools, from `desktop/`:
 

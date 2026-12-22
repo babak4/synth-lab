@@ -21,7 +21,7 @@ A release is a universal `Synth Lab.app` in a `.dmg`, signed with a Developer ID
 
 ## Releasing
 
-1. Set the version in `desktop/Cargo.toml` (`[workspace.package]`), and merge it with the "Desktop (Rust)" check green. The disk image takes its name and version from there, not from the tag.
+1. Set the version in `desktop/Cargo.toml` (`[workspace.package]`), and merge it with the "Desktop (Rust)" check green. That check runs on Linux, so also run `make desktop-check` on a Mac. The disk image takes its name and version from there, not from the tag.
 2. Tag that commit and push the tag: `git tag desktop-v0.1.0 && git push origin desktop-v0.1.0`.
 3. The workflow drafts a GitHub release with the `.dmg` attached (also kept as a run artifact). Download it on a Mac, open it, drag the app to Applications and start it: Gatekeeper should not complain. **Play a note in the signed build before publishing the draft release** (press a letter key such as `Q`, or click a key on the on-screen keyboard): audio under the hardened runtime has not been verified. Then publish the draft.
 
