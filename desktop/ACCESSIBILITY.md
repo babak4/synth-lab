@@ -21,10 +21,12 @@ choice lists open, at the default and the smallest window size. In each state:
 - Tab follows the reading order: menus, top bar, tabs, tab body, help drawer, keyboard and output;
 - the focused control has a ring of the focus colour, on screen (the app scrolls to it).
 
-Layout is checked at 1280×800 and 1280×720: the top bar is one row whatever it shows, so an edit
-moves nothing, and no tab scrolls (the piano roll runs some 14 px past, as it did before the
-accessibility work). A long message is cut short, in full on hover and to a screen reader, and
-pushes nothing off the window at its normal or smallest width.
+Layout is checked at 1280×800 and 1280×720: with an edit, and with a saved preset of your own, the
+top bar stays one row and no tab scrolls (the piano roll runs some 14 px past, as it did before the
+accessibility work). At 1280 wide it also stays one row with a project notice, a preset message and
+an audio error showing as well. A long message is cut short, in full on hover and to a screen
+reader, and pushes nothing off the window at its normal or smallest width. Other combinations, and
+narrower windows, may wrap the top bar.
 
 Status text is in polite live regions: the piano roll status line, the autosave status and notice,
 preset and project messages, audio errors, a value that could not be read, and the audio state.

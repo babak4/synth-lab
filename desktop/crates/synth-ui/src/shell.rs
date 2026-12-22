@@ -36,7 +36,7 @@ pub const OUTPUT_STRIP_WIDTH: f32 = 440.0;
 pub const HELP_BUTTON_LABEL: &str = "Help drawer";
 
 /// The width the Help button needs at the end of the top bar.
-pub const HELP_BUTTON_ROOM: f32 = 56.0;
+const HELP_BUTTON_ROOM: f32 = 56.0;
 
 /// The pinned band's height before it has been measured.
 const PINNED_HEIGHT_GUESS: f32 = 160.0;
@@ -213,6 +213,10 @@ pub trait ShellSlots {
     /// Controls after the brand and the audio button: presets, master volume, transport, tempo.
     fn top_bar(&mut self, _ui: &mut Ui) {}
 
+    /// Why audio is not running, under the brand and the audio button. The `ui` is as wide as
+    /// they are, so that nothing said there moves the rest of the top bar.
+    fn audio_problem(&mut self, _ui: &mut Ui) {}
+
     /// The selected tab's body. It scrolls inside itself when taller than the space left.
     fn tab_body(&mut self, ui: &mut Ui, tab: TabId) {
         placeholder_tab(ui, tab);
@@ -257,22 +261,14 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
         let row = Layout::left_to_right(Align::Min).with_main_wrap(true);
         let width = ui.available_width();
         ui.allocate_ui_with_layout(vec2(width, ui.spacing().interact_size.y), row, |ui| {
-            ui.heading("Synth Lab");
-            let label = model.audio.button_label();
-            let button = Button::selectable(model.audio == AudioStatus::On, label);
-            let response = ui.add_enabled(model.audio != AudioStatus::Starting, button);
-            response.widget_info(|| {
-                WidgetInfo::selected(
-                    Role::Button,
-                    model.audio != AudioStatus::Starting,
-                    model.audio == AudioStatus::On,
-                    label,
-                )
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = crate::theme::space::XS;
+                let brand = ui.horizontal(|ui| brand_and_audio(ui, model.audio, &mut actions));
+                ui.scope(|ui| {
+                    ui.set_max_width(brand.response.rect.width());
+                    slots.audio_problem(ui);
+                });
             });
-            if response.clicked() {
-                actions.push(ShellAction::ToggleAudio);
-            }
-            audio_announcement(ui, model.audio, response.rect.min);
             slots.top_bar(ui);
             if ui.available_size_before_wrap().x < HELP_BUTTON_ROOM {
                 ui.end_row();
@@ -293,6 +289,20 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
     body_and_pinned(ui, *model, slots);
     crate::kit::ring_focused(ui.ctx());
     actions
+}
+
+fn brand_and_audio(ui: &mut Ui, audio: AudioStatus, actions: &mut Vec<ShellAction>) {
+    ui.heading("Synth Lab");
+    let label = audio.button_label();
+    let button = Button::selectable(audio == AudioStatus::On, label);
+    let response = ui.add_enabled(audio != AudioStatus::Starting, button);
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::Button, audio != AudioStatus::Starting, audio == AudioStatus::On, label)
+    });
+    if response.clicked() {
+        actions.push(ShellAction::ToggleAudio);
+    }
+    audio_announcement(ui, audio, response.rect.min);
 }
 
 /// A zero-sized live region carrying the audio state.

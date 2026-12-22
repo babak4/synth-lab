@@ -32,7 +32,7 @@ pub const PROJECT_BUTTON_LABEL: &str = "Project";
 /// The accessible name of the project name field.
 pub const PROJECT_NAME_LABEL: &str = "Project name";
 /// The widest the autosave notice is shown; the rest of it shows on hover.
-const NOTICE_WIDTH: f32 = 110.0;
+const NOTICE_WIDTH: f32 = 80.0;
 /// The accessible name of the autosave status by the button.
 pub const AUTOSAVE_STATUS_LABEL: &str = "Autosave status";
 /// The accessible name of the path field in Open.

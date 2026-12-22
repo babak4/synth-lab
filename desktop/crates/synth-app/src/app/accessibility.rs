@@ -508,8 +508,8 @@ fn tabs_top(h: &App) -> f32 {
 /// At base 0846980 the piano roll ran 14 px past the window at these sizes; the other tabs fitted.
 const COMPOSITION_OVERFLOW_AT_BASE: f32 = 15.0;
 
-/// At 1280 wide the top bar is one row, whatever it says, so no edit moves what is below it, and
-/// the tabs do not scroll.
+/// At 1280 wide an edit, or a preset of the user's own, leaves the top bar one row, so nothing
+/// below it moves, and the tabs do not scroll. (Messages are in the next test.)
 #[test]
 fn every_tab_fits_the_window_and_an_edit_moves_nothing() {
     use synth_core::params::ParamValue::Number;
@@ -559,9 +559,17 @@ fn every_tab_fits_the_window_and_an_edit_moves_nothing() {
     }
 }
 
+/// A project notice, a saved user preset, a preset message and an audio error at once: at 1280 the
+/// top bar stays one row, and at any width nothing is pushed off the window.
 #[test]
 fn a_long_message_is_cut_short_and_pushes_nothing_off_the_window() {
+    let short = "Audio could not start: no output device".to_owned();
+    let long = format!("no audio output device {}", "and more besides ".repeat(30));
     for width in [1280.0, shell::MIN_WINDOW_SIZE.x] {
+        let (mut plain, plain_dir) = app("a11y-long-plain");
+        plain.set_size(egui::vec2(width, 800.0));
+        plain.run_steps(4);
+        let one_row = tabs_top(&plain);
         let dir = temp_dir("a11y-long");
         std::fs::create_dir_all(&dir).unwrap();
         // An autosave that cannot be read leaves a notice beside the Project button.
@@ -570,21 +578,37 @@ fn a_long_message_is_cut_short_and_pushes_nothing_off_the_window() {
         h.set_size(egui::vec2(width, 800.0));
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Dismiss project notice");
-        let error = format!("no audio output device {}", "and more besides ".repeat(30));
-        h.state_mut().audio_error = Some(error.clone());
+        let check = |h: &mut App, state: &str| {
+            h.run_steps(4);
+            let screen = h.ctx.content_rect();
+            let top = tabs_top(h);
+            for n in nodes(h).iter().filter(|n| is_control(n) && n.bounds.top() < top) {
+                assert!(screen.contains_rect(n.bounds), "{width} {state}: {:?} is at {:?}", n.name, n.bounds);
+            }
+            if width >= 1280.0 {
+                assert!((top - one_row).abs() < 0.5, "{state}: the tabs moved from {one_row} to {top}");
+            }
+        };
+        check(&mut h, "a project notice");
+        press(&mut h, "Save as…");
+        press(&mut h, "Save");
+        h.get_by_role_and_label(Role::Button, "Delete");
+        check(&mut h, "and a user preset");
+        // Audio that has failed to start is off.
+        h.state_mut().app.set_audio(AudioState::Off);
+        for error in [&short, &long] {
+            h.state_mut().audio_error = Some(error.clone());
+            check(&mut h, "and an audio error");
+            // In full for a screen reader, however it is cut on screen.
+            assert_announced(&h, error);
+        }
         let missing = dir.join(format!("{}.json", "long-name-".repeat(20)));
         let app = h.state_mut();
         app.preset_menu.import_file(&missing, &mut app.presets, &mut app.editor.patch);
-        h.run_steps(4);
-        // In full for a screen reader, cut short on screen.
-        assert_announced(&h, &error);
+        check(&mut h, "and a long preset message");
         assert_announced(&h, &"long-name-".repeat(20));
-        let screen = h.ctx.content_rect();
-        for n in nodes(&h).iter().filter(|n| is_control(n) && n.bounds.top() < tabs_top(&h)) {
-            assert!(screen.contains_rect(n.bounds), "{width}: {:?} is at {:?}", n.name, n.bounds);
-        }
-        h.get_by_role_and_label(Role::Button, shell::HELP_BUTTON_LABEL);
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&plain_dir);
     }
 }
 
