@@ -6,6 +6,11 @@ use std::{env, fs};
 
 use super::{EXECUTABLE, MINIMUM_MACOS, tool};
 
+/// Symbols newer than [`MINIMUM_MACOS`] that the executable may name. Each must be a weak import,
+/// or macOS older than the symbol refuses to launch the app at all. `synth-app/build.rs` links
+/// their framework weakly; cpal names them for loopback recording, which the app never does.
+const NEWER_THAN_MINIMUM: [&str; 2] = ["_AudioHardwareCreateProcessTap", "_AudioHardwareDestroyProcessTap"];
+
 pub const ARM: &str = "aarch64-apple-darwin";
 pub const INTEL: &str = "x86_64-apple-darwin";
 
@@ -21,6 +26,45 @@ pub fn compile(native: bool, target_dir: &Path) -> Result<Vec<PathBuf>, String> 
         tool(&format!("build {triple}"), &mut build_command(crate::cargo(), triple, target_dir))?;
     }
     Ok(wanted.iter().map(|t| built_binary(target_dir, t)).collect())
+}
+
+/// Fails if a thin executable strongly imports a symbol newer than [`MINIMUM_MACOS`].
+pub fn verify_imports(executable: &Path) -> Result<(), String> {
+    let output = Command::new("nm")
+        .args(["-m", "-u"])
+        .arg(executable)
+        .output()
+        .map_err(|e| format!("could not run nm: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("nm failed on {} ({})", executable.display(), output.status));
+    }
+    check_imports(&String::from_utf8_lossy(&output.stdout))
+        .map_err(|e| format!("{}: {e}", executable.display()))
+}
+
+/// Judges the output of `nm -m -u`, whose lines read `(undefined) [weak] external _name (from X)`.
+pub fn check_imports(nm: &str) -> Result<(), String> {
+    let imports: Vec<Vec<&str>> = nm
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .filter(|words: &Vec<&str>| words.contains(&"(undefined)"))
+        .collect();
+    if imports.is_empty() {
+        return Err("nm listed no imports, so they could not be checked".to_owned());
+    }
+    let strong: Vec<&str> = NEWER_THAN_MINIMUM
+        .into_iter()
+        .filter(|symbol| imports.iter().any(|w| w.contains(symbol) && !w.contains(&"weak")))
+        .collect();
+    if strong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "strongly imports {}, newer than macOS {MINIMUM_MACOS}, so the app would not launch there; \
+             link the framework weakly (see synth-app/build.rs)",
+            strong.join(", ")
+        ))
+    }
 }
 
 /// Puts what [`compile`] built at `out`, as one (universal, if there are two) executable.
@@ -111,6 +155,26 @@ mod tests {
         let message = missing_target_message(&[INTEL]);
         assert!(message.contains("rustup target add x86_64-apple-darwin"), "{message}");
         assert!(message.contains("--native"), "{message}");
+    }
+
+    #[test]
+    fn a_newer_symbol_must_be_imported_weakly() {
+        let weak = "                 (undefined) external _AudioObjectGetPropertyData (from CoreAudio)\n\
+                    (undefined) weak external _AudioHardwareDestroyProcessTap (from CoreAudio)\n";
+        assert_eq!(check_imports(weak), Ok(()));
+        // Not imported at all is as good.
+        assert_eq!(check_imports("                 (undefined) external _free (from libSystem)\n"), Ok(()));
+        let strong = weak.replace("weak external", "external");
+        let error = check_imports(&strong).expect_err("strong");
+        assert!(error.contains("_AudioHardwareDestroyProcessTap") && error.contains("11.0"), "{error}");
+        assert!(!error.contains("_AudioObjectGetPropertyData"), "{error}");
+    }
+
+    #[test]
+    fn an_import_list_with_nothing_in_it_does_not_pass() {
+        for output in ["", "nm: error: no such file\n"] {
+            assert!(check_imports(output).is_err(), "{output:?}");
+        }
     }
 
     #[test]

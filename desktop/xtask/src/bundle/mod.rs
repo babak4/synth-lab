@@ -112,6 +112,9 @@ pub fn run(options: &Options) -> Result<Layout, String> {
 fn assemble(options: &Options, target_dir: &Path, layout: &Layout) -> Result<(), String> {
     // Before the old bundle is removed, so a failed build leaves it alone.
     let built = binary::compile(options.native, target_dir)?;
+    for slice in &built {
+        binary::verify_imports(slice)?;
+    }
 
     let contents = layout.app.join("Contents");
     let macos = contents.join("MacOS");
