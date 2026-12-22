@@ -2,6 +2,8 @@
 //! the project as last opened, created or saved to a file (the baseline); anything since is
 //! "unsaved", which is what New project asks about and what the title bar's edited dot shows.
 //! Autosave ([`Persistence`](crate::Persistence)) is separate: it keeps the working copy, not a file.
+//! The app stores whether that copy has unsaved changes and says so again after a restart
+//! ([`ProjectFileStore::mark_unsaved`]).
 //!
 //! Reading and writing the file itself is the caller's (native dialogs); this store turns text into
 //! a project and back.
@@ -16,8 +18,9 @@ pub const PROJECT_NAME_MAX: usize = 80;
 
 #[derive(Debug, Clone)]
 pub struct ProjectFileStore {
-    /// `project_revision` of the project as last opened, created or saved.
-    baseline: u64,
+    /// `project_revision` of the project as last opened, created or saved; `None` when no
+    /// revision of it is in a file.
+    baseline: Option<u64>,
     message: Option<Message>,
     revision: u64,
 }
@@ -25,12 +28,18 @@ pub struct ProjectFileStore {
 impl ProjectFileStore {
     /// Starts clean: the project as it is now is the baseline.
     pub fn new(project: &ProjectStore) -> Self {
-        ProjectFileStore { baseline: project.project_revision(), message: None, revision: 0 }
+        ProjectFileStore { baseline: Some(project.project_revision()), message: None, revision: 0 }
     }
 
     /// True when the project changed since it was last opened, created or saved to a file.
     pub fn has_unsaved_changes(&self, project: &ProjectStore) -> bool {
-        project.project_revision() != self.baseline
+        self.baseline != Some(project.project_revision())
+    }
+
+    /// Counts the project as it is now as not saved to a file: it was restored with changes that
+    /// never were.
+    pub fn mark_unsaved(&mut self) {
+        self.baseline = None;
     }
 
     pub fn message(&self) -> Option<&Message> {
@@ -87,7 +96,7 @@ impl ProjectFileStore {
     }
 
     fn mark_clean(&mut self, project: &ProjectStore, message: Message) {
-        self.baseline = project.project_revision();
+        self.baseline = Some(project.project_revision());
         self.message = Some(message);
         self.bump();
     }
@@ -116,6 +125,15 @@ mod tests {
         assert!(!files.has_unsaved_changes(&project));
         project.set_tempo(100.0);
         assert!(files.has_unsaved_changes(&project));
+    }
+
+    #[test]
+    fn a_project_marked_unsaved_stays_so_until_saved() {
+        let (project, mut files) = setup();
+        files.mark_unsaved();
+        assert!(files.has_unsaved_changes(&project));
+        files.save_to_file(&project, AT);
+        assert!(!files.has_unsaved_changes(&project));
     }
 
     #[test]

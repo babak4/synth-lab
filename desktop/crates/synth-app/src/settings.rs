@@ -3,7 +3,8 @@
 //! The data folder is `~/Library/Application Support/Synth Lab` on macOS and
 //! `$XDG_DATA_HOME/synth-lab` (or `~/.local/share/synth-lab`) elsewhere; `SYNTH_LAB_DATA_DIR`
 //! overrides it. User presets live in its `presets/` folder; `settings.json` remembers UI state
-//! between runs (the open tab, plan R4.3).
+//! between runs (the open tab, plan R4.3, and whether the autosaved project has changes not saved to
+//! a file).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub fn data_dir() -> Option<PathBuf> {
 pub struct Settings {
     /// The open tab, as `TabStore::saved_value`.
     pub tab: Option<String>,
+    /// Whether the autosaved project has changes not saved to a file.
+    pub unsaved_changes: Option<bool>,
 }
 
 impl Settings {
@@ -67,7 +70,7 @@ mod tests {
     fn remembers_the_tab_between_runs() {
         let dir = temp_dir("settings");
         assert_eq!(Settings::load(&dir), Settings::default());
-        Settings { tab: Some("effects".into()) }.save(&dir).unwrap();
+        Settings { tab: Some("effects".into()), ..Settings::default() }.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).tab.as_deref(), Some("effects"));
         fs::remove_dir_all(&dir).unwrap();
     }

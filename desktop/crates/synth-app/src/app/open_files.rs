@@ -71,9 +71,10 @@ mod tests {
     use synth_core::project_file::serialise_project;
     use synth_ui::panels::PanelPurpose;
     use synth_ui::project_menu::DISCARD_AND_OPEN_LABEL;
-    use synth_ui::shell;
+    use synth_ui::shell::{self, MenuCommand, ShellAction};
 
     use super::super::{AudioState, SynthLabApp, tests};
+    use crate::settings::Settings;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = tests::temp_dir(tag);
@@ -105,26 +106,125 @@ mod tests {
         h.state().editor.project.project().tempo
     }
 
-    #[test]
-    fn a_file_requested_at_launch_wins_over_the_restored_autosave() {
-        let dir = temp_dir("app-open-launch");
-        let path = project_at(&dir, "song.synthlab.json", 72.0);
-        {
-            let mut before = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+    /// A first run that leaves work at tempo 97, saved to a file or not, then quits.
+    fn earlier_run(dir: &Path, save_to_file: bool) {
+        let mut before = harness(SynthLabApp::with_data_dir(Some(dir.to_path_buf())));
+        before.run_steps(2);
+        before.state_mut().editor.project.set_tempo(97.0);
+        before.run_steps(2);
+        if save_to_file {
+            let app = before.state_mut();
+            let path = dir.join("mine.synthlab.json");
+            assert!(app.project_menu.save_file(&path, &app.editor.project, &mut app.project_file));
             before.run_steps(2);
-            before.state_mut().editor.project.set_tempo(97.0);
-            eframe::App::on_exit(before.state_mut());
         }
-        let mut app = SynthLabApp::with_data_dir(Some(dir.clone()));
-        app.open_files([path.clone()]);
+        eframe::App::on_exit(before.state_mut());
+    }
+
+    /// The next run, launched by opening `path`.
+    fn launched_with(dir: &Path, path: &Path) -> Harness<'static, SynthLabApp> {
+        let mut app = SynthLabApp::with_data_dir(Some(dir.to_path_buf()));
+        app.open_files([path.to_path_buf()]);
         let mut h = harness(app);
         h.run_steps(3);
+        h
+    }
+
+    fn unsaved(h: &Harness<'_, SynthLabApp>) -> bool {
+        h.state().project_file.has_unsaved_changes(&h.state().editor.project)
+    }
+
+    fn stored_unsaved(dir: &Path) -> Option<bool> {
+        Settings::load(dir).unsaved_changes
+    }
+
+    #[test]
+    fn a_file_requested_at_launch_asks_before_replacing_work_never_saved_to_a_file() {
+        let dir = temp_dir("app-open-launch-unsaved");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        earlier_run(&dir, false);
+        let mut h = launched_with(&dir, &path);
+        assert_eq!(tempo(&h), 97.0);
+        assert!(unsaved(&h));
+        assert!(h.state().title.starts_with('\u{2022}'), "{}", h.state().title);
+        assert_eq!(synth_state::persistence::read_saved(&dir).unwrap().tempo, 97.0);
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(3);
+        assert_eq!(tempo(&h), 72.0);
+        assert_eq!(h.state().project_menu.file(), Some(path.as_path()));
+        assert_eq!(stored_unsaved(&dir), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_requested_at_launch_opens_at_once_after_the_work_was_saved_to_a_file() {
+        let dir = temp_dir("app-open-launch-saved");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        earlier_run(&dir, true);
+        let mut h = launched_with(&dir, &path);
         assert_eq!(tempo(&h), 72.0);
         assert_eq!(h.state().project_menu.file(), Some(path.as_path()));
         // It is the working copy from now on.
         let app = h.state_mut();
         app.persistence.flush(&app.editor.project, Instant::now());
         assert_eq!(synth_state::persistence::read_saved(&dir).unwrap().tempo, 72.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_project_asks_after_a_restart_with_work_never_saved_to_a_file() {
+        let dir = temp_dir("app-open-new-after-restart");
+        earlier_run(&dir, false);
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        h.state_mut().apply(&ctx, ShellAction::Menu(MenuCommand::NewProject));
+        h.run_steps(2);
+        assert_eq!(tempo(&h), 97.0);
+        h.get_by_label("Start new project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_a_stored_answer_a_restored_project_counts_as_unsaved_unless_it_is_a_fresh_one() {
+        for (restored, expected) in [(97.0, true), (Project::default().tempo, false)] {
+            let dir = temp_dir("app-open-no-answer");
+            let project = Project { tempo: restored, ..Project::default() };
+            std::fs::write(dir.join("project.json"), serde_json::to_string(&project).unwrap()).unwrap();
+            std::fs::write(dir.join("settings.json"), r#"{"tab":"sound"}"#).unwrap();
+            let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+            assert_eq!(unsaved(&h), expected, "{restored}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_autosave_leaves_a_fresh_project_that_counts_as_saved() {
+        let dir = temp_dir("app-open-corrupt");
+        std::fs::write(dir.join("project.json"), "{ not json").unwrap();
+        std::fs::write(dir.join("settings.json"), r#"{"unsaved_changes":true}"#).unwrap();
+        let h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        assert!(!unsaved(&h));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing here quits the app: a crash must find the same answer on disk.
+    #[test]
+    fn whether_work_is_unsaved_is_stored_as_it_changes() {
+        let dir = temp_dir("app-open-stored");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        assert_eq!(stored_unsaved(&dir), Some(false));
+        h.state_mut().editor.project.set_tempo(97.0);
+        h.run_steps(1);
+        assert_eq!(stored_unsaved(&dir), Some(true));
+        let app = h.state_mut();
+        let path = dir.join("mine.synthlab.json");
+        app.project_menu.save_file(&path, &app.editor.project, &mut app.project_file);
+        h.run_steps(1);
+        assert_eq!(stored_unsaved(&dir), Some(false));
+        // "Saved" is only stored once the autosave holds the project it is said of.
+        assert_eq!(synth_state::persistence::read_saved(&dir).unwrap().tempo, 97.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
-use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
 use objc2_app_kit::NSApplicationWillFinishLaunchingNotification;
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter};
 
@@ -43,7 +43,8 @@ define_class!(
         #[unsafe(method(applicationWillFinishLaunching:))]
         fn will_finish_launching(&self, _notification: &NSNotification) {
             // SAFETY: the handler has this selector with the two descriptors the manager passes,
-            // and `OpenDocuments` removes it before the handler is released.
+            // and `OpenDocuments` removes it before the handler is released. The notification
+            // comes on the main thread, so this and the events it brings stay on it.
             unsafe {
                 NSAppleEventManager::sharedAppleEventManager()
                     .setEventHandler_andSelector_forEventClass_andEventID(
@@ -109,22 +110,31 @@ impl std::fmt::Debug for OpenDocuments {
 }
 
 impl OpenDocuments {
-    /// Starts listening. Call it on the main thread before the event loop runs, or the file the
-    /// app was launched with is missed.
-    pub fn listen() -> Self {
-        let (send, paths) = channel();
-        let handler = Handler::new(send);
+    /// Starts listening. Call it before the event loop runs, or the file the app was launched
+    /// with is missed. The marker shows this is the main thread, where `AppKit` posts the
+    /// notification and delivers the event. The value is neither `Send` nor `Sync`, so it, and
+    /// the handler's state, stay on that thread.
+    pub fn listen(_: MainThreadMarker) -> Self {
+        let documents = Self::unobserved();
         // SAFETY: the observer has this selector, taking the notification, and `drop` removes the
-        // observer before it is released.
+        // observer before it is released. This is the main thread, the only one `AppKit` posts
+        // the notification on, so nothing else reaches the handler's unsynchronised state.
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                &handler,
+                &documents.handler,
                 sel!(applicationWillFinishLaunching:),
                 Some(NSApplicationWillFinishLaunchingNotification),
                 None,
             );
         }
-        OpenDocuments { handler, paths }
+        documents
+    }
+
+    /// The handler and its queue, hearing nothing until `listen` registers it. Tests use it as it
+    /// is, on their own threads.
+    fn unobserved() -> Self {
+        let (send, paths) = channel();
+        OpenDocuments { handler: Handler::new(send), paths }
     }
 
     /// Has `wake` called, on the main thread, when files arrive. Files that arrived before are
@@ -141,7 +151,8 @@ impl OpenDocuments {
 
 impl Drop for OpenDocuments {
     fn drop(&mut self) {
-        // SAFETY: removing an observer that was added is always allowed.
+        // SAFETY: removing an observer is allowed whether or not it was added. `OpenDocuments` is
+        // not `Send`, so this is the thread that made it.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(&self.handler) };
         if self.handler.ivars().installed.get() {
             NSAppleEventManager::sharedAppleEventManager()
@@ -199,7 +210,7 @@ mod tests {
 
     #[test]
     fn a_list_of_files_gives_their_paths_in_order_and_wakes_once() {
-        let documents = OpenDocuments::listen();
+        let documents = OpenDocuments::unobserved();
         let wakes = counting(&documents);
         let list = NSAppleEventDescriptor::listDescriptor();
         // Index 0 appends.
@@ -216,14 +227,14 @@ mod tests {
 
     #[test]
     fn a_single_file_outside_a_list_is_taken_too() {
-        let documents = OpenDocuments::listen();
+        let documents = OpenDocuments::unobserved();
         send(&documents, &event(Some(&file("/tmp/one.synthlab.json"))));
         assert_eq!(documents.take(), [PathBuf::from("/tmp/one.synthlab.json")]);
     }
 
     #[test]
     fn an_event_without_files_gives_nothing_and_does_not_wake() {
-        let documents = OpenDocuments::listen();
+        let documents = OpenDocuments::unobserved();
         let wakes = counting(&documents);
         send(&documents, &event(None));
         send(&documents, &event(Some(&NSAppleEventDescriptor::listDescriptor())));

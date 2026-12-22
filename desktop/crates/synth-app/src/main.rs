@@ -32,7 +32,9 @@ fn main() -> anyhow::Result<()> {
     let files = file_arguments(&args);
     // Before the event loop: the file the app was launched with arrives while it starts.
     #[cfg(target_os = "macos")]
-    let documents = synth_macos::OpenDocuments::listen();
+    let documents = synth_macos::OpenDocuments::listen(
+        synth_macos::MainThreadMarker::new().expect("main runs on the main thread"),
+    );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Synth Lab")

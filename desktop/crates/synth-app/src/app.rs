@@ -36,14 +36,14 @@ use eframe::egui::{self, Key, Modifiers, Ui};
 use synth_audio::{Controller, Feeder, Host, SeqTransport};
 use synth_content::HelpContent;
 use synth_core::contracts::{
-    AppEvent, AudioHost, EventBus, HostError, NoteSource, Seconds, SynthEngine, VoiceState,
+    AppEvent, AudioHost, EventBus, HostError, NoteSource, Project, Seconds, SynthEngine, VoiceState,
 };
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
 use synth_core::tabs::{TabId, tab_for_help_id};
 use synth_state::{
     AppStore, AudioState, Editor, HelpStore, INDEX_ID, NotesStore, Persistence, PresetStore,
-    ProjectFileStore, TabStore, TransportStore, TryThisStore,
+    ProjectFileStore, SaveStatus, TabStore, TransportStore, TryThisStore,
 };
 use synth_ui::composer::piano_roll::{self, PianoRollAction, PianoRollModel, PianoRollState};
 use synth_ui::composer::tracks::{self, TrackAction};
@@ -120,7 +120,20 @@ pub struct SynthLabApp {
     /// Why audio could not start, shown in the top bar until it starts.
     audio_error: Option<String>,
     master_db: Option<f64>,
-    saved_tab: u64,
+    /// What `settings.json` holds.
+    stored: Settings,
+    /// The last write of it failed, and was reported.
+    settings_failed: bool,
+}
+
+/// Whether `project` is as New project makes it. A new track has a new id every time, so that is
+/// not compared.
+fn is_fresh(project: &Project) -> bool {
+    let mut fresh = Project::default();
+    if let (Some(new), Some(old)) = (fresh.tracks.first_mut(), project.tracks.first()) {
+        new.id.clone_from(&old.id);
+    }
+    *project == fresh
 }
 
 impl std::fmt::Debug for SynthLabApp {
@@ -144,10 +157,14 @@ impl SynthLabApp {
         // The autosaved project comes back before anything depends on its tracks.
         let mut persistence = Persistence::new(&presets_dir);
         let mut editor = Editor::default();
-        persistence.restore(&mut editor.project, Instant::now());
+        let restored = persistence.restore(&mut editor.project, Instant::now());
         editor.sync(); // loads the restored patch; undo starts empty
         persistence.start(&editor.project);
-        let project_file = ProjectFileStore::new(&editor.project);
+        let mut project_file = ProjectFileStore::new(&editor.project);
+        // Nothing stored (an older version's data): only a fresh project is sure to hold no work.
+        if restored && saved.unsaved_changes.unwrap_or_else(|| !is_fresh(editor.project.project())) {
+            project_file.mark_unsaved();
+        }
         let mut bus = EventBus::new();
         let notes = Rc::new(RefCell::new(NotesStore::new()));
         // The subscriptions live as long as the bus.
@@ -158,7 +175,6 @@ impl SynthLabApp {
         let _ = transport.attach_driver(Box::new(seq.clone()));
         let feeder = seq.spawn_feeder();
         let tabs = TabStore::new(saved.tab.as_deref());
-        let saved_tab = tabs.revision();
         let mut app = SynthLabApp {
             data_dir,
             tabs,
@@ -194,7 +210,8 @@ impl SynthLabApp {
             piano: PianoRollState::default(),
             audio_error: None,
             master_db: None,
-            saved_tab,
+            stored: saved,
+            settings_failed: false,
         };
         app.sync_audio();
         app
@@ -320,14 +337,15 @@ impl SynthLabApp {
         self.project_menu.command(command, &mut self.editor.project, &mut self.project_file);
     }
 
-    /// Autosaves the project when its timer is due, and keeps the window title and the edited
-    /// mark in step.
+    /// Autosaves the project when its timer is due, stores whether it is saved to a file, and
+    /// keeps the window title and the edited mark in step.
     fn sync_project(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.persistence.update(&self.editor.project, now);
         if let Some(deadline) = self.persistence.next_deadline() {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
+        self.save_settings();
         let unsaved = self.project_file.has_unsaved_changes(&self.editor.project);
         if let Some(mark) = &mut self.edited_mark
             && self.edited != Some(unsaved)
@@ -478,16 +496,33 @@ impl SynthLabApp {
         }
     }
 
+    /// Writes `settings.json` when what it holds has changed. It is written as things change, not
+    /// on quit, so a crash loses none of it.
     fn save_settings(&mut self) {
-        if self.tabs.revision() == self.saved_tab {
+        let Some(dir) = &self.data_dir else { return };
+        let mut unsaved = Some(self.project_file.has_unsaved_changes(&self.editor.project));
+        if unsaved == Some(false) && self.stored.unsaved_changes != unsaved {
+            // "Saved" may only be stored once the autosave holds the project it is said of.
+            self.persistence.flush(&self.editor.project, Instant::now());
+            if self.persistence.status() == SaveStatus::Error {
+                unsaved = self.stored.unsaved_changes;
+            }
+        }
+        let settings = Settings { tab: Some(self.tabs.saved_value().to_owned()), unsaved_changes: unsaved };
+        if settings == self.stored {
             return;
         }
-        self.saved_tab = self.tabs.revision();
-        if let Some(dir) = &self.data_dir {
-            let settings = Settings { tab: Some(self.tabs.saved_value().to_owned()) };
-            if let Err(e) = settings.save(dir) {
-                eprintln!("synth-lab: could not save settings: {e}");
+        // A failed write is tried again next time.
+        match settings.save(dir) {
+            Ok(()) => {
+                self.stored = settings;
+                self.settings_failed = false;
             }
+            Err(e) if !self.settings_failed => {
+                eprintln!("synth-lab: could not save settings: {e}");
+                self.settings_failed = true;
+            }
+            Err(_) => {}
         }
     }
 }
@@ -655,7 +690,6 @@ impl SynthLabApp {
         events.extend(self.try_this.take_events());
         events.extend(self.transport.take_events());
         self.dispatch(events);
-        self.save_settings();
         self.sync_project(&ctx);
         self.keep_ticking(&ctx);
         self.return_help_focus(&ctx, help_was_open, focused);

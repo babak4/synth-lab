@@ -110,17 +110,18 @@ impl Persistence {
     }
 
     /// Loads the saved project into `project`. Call once, before anything depends on the tracks.
-    pub fn restore(&mut self, project: &mut ProjectStore, now: Instant) {
+    /// True when a saved project was loaded; otherwise `project` is left as it was.
+    pub fn restore(&mut self, project: &mut ProjectStore, now: Instant) -> bool {
         let path = self.path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return, // first run: keep the fresh project
+            Err(e) if e.kind() == ErrorKind::NotFound => return false, // first run: keep the fresh project
             Err(_) => {
                 self.blocked = true;
                 self.status = SaveStatus::Error;
                 self.notice = Some(STORAGE_UNAVAILABLE.to_owned());
                 self.bump();
-                return;
+                return false;
             }
         };
         // Bytes that are not UTF-8 are not JSON either, so they are backed up like any corrupt file.
@@ -134,6 +135,7 @@ impl Persistence {
                 if self.following.is_some() {
                     self.following = Some(project.project_revision());
                 }
+                true
             }
             Err(error) => {
                 // Unreadable (corrupt, or from a newer version). Keep the bytes, then start fresh.
@@ -148,6 +150,7 @@ impl Persistence {
                 // The fresh project is already in the store; saving it replaces the unreadable copy.
                 self.dirty = true;
                 self.save(project, now);
+                false
             }
         }
     }
