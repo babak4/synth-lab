@@ -3,9 +3,12 @@
 //!
 //! `synth-lab song.synthlab.json` opens that project file; so does Finder on macOS.
 //!
-//! `--bench [seconds]` runs the live capacity benchmark on the default output device instead, and
-//! `--bench-offline [seconds]` renders it without a device (plan R3.2). Use a release build:
-//! `cargo run -p synth-app --release -- --bench`.
+//! `--bench [seconds] [--buffer <frames>] [--mute]` runs the live capacity benchmark on the default
+//! output device instead, and `--bench-offline [seconds]` renders it without a device (plan R3.2).
+//! Use a release build: `cargo run -p synth-app --release -- --bench`.
+//!
+//! For measuring the app itself (plan R8.4), `--mute` holds its output at silence and `--audio-on`
+//! opens the audio device at launch, as the top-bar button does.
 
 mod app;
 mod note_router;
@@ -15,21 +18,84 @@ mod track_engines;
 use std::path::PathBuf;
 
 use eframe::egui;
-use synth_audio::bench;
+use synth_audio::bench::{self, LiveOptions};
 use synth_ui::shell;
+
+/// Length of a benchmark run when none is given, in seconds.
+const BENCH_SECONDS: f64 = 20.0;
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Command {
+    App { files: Vec<PathBuf>, muted: bool, audio_on: bool },
+    LiveBench(LiveOptions),
+    OfflineBench(f64),
+}
+
+/// Reads the command line. The benchmarks refuse anything they do not know; the app ignores it, as
+/// macOS passes options of its own.
+fn parse(args: &[String]) -> Result<Command, String> {
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str) {
+        Some("--bench") => Ok(Command::LiveBench(live_options(rest)?)),
+        Some("--bench-offline") => match rest {
+            [] => Ok(Command::OfflineBench(BENCH_SECONDS)),
+            [length] => Ok(Command::OfflineBench(bench_seconds(length)?)),
+            _ => Err("--bench-offline takes a number of seconds and nothing else".to_owned()),
+        },
+        _ => Ok(Command::App {
+            files: file_arguments(args),
+            muted: args.iter().any(|a| a == "--mute"),
+            audio_on: args.iter().any(|a| a == "--audio-on"),
+        }),
+    }
+}
+
+fn live_options(args: &[String]) -> Result<LiveOptions, String> {
+    let mut options = LiveOptions { seconds: BENCH_SECONDS, ..LiveOptions::default() };
+    let mut length_given = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--mute" => options.mute = true,
+            "--buffer" => {
+                options.buffer = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or("--buffer needs a number of frames")?;
+            }
+            length if !length_given && !length.starts_with('-') => {
+                options.seconds = bench_seconds(length)?;
+                length_given = true;
+            }
+            other => {
+                return Err(format!(
+                    "unknown argument `{other}`; --bench takes seconds, --buffer <frames> and --mute"
+                ));
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn bench_seconds(arg: &str) -> Result<f64, String> {
+    arg.parse()
+        .ok()
+        .filter(|s: &f64| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| format!("`{arg}` is not a number of seconds"))
+}
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let seconds = |default: f64| args.get(1).and_then(|s| s.parse().ok()).unwrap_or(default);
-    match args.first().map(String::as_str) {
-        Some("--bench") => return live_bench(seconds(20.0)),
-        Some("--bench-offline") => {
-            offline_bench(seconds(20.0));
+    let (files, muted, audio_on) = match parse(&args).map_err(anyhow::Error::msg)? {
+        Command::App { files, muted, audio_on } => (files, muted, audio_on),
+        Command::LiveBench(options) => return live_bench(options),
+        Command::OfflineBench(seconds) => {
+            offline_bench(seconds);
             return Ok(());
         }
-        _ => {}
-    }
-    let files = file_arguments(&args);
+    };
     // Before the event loop: the file the app was launched with arrives while it starts.
     #[cfg(target_os = "macos")]
     let documents = synth_macos::OpenDocuments::listen(
@@ -49,6 +115,13 @@ fn main() -> anyhow::Result<()> {
             synth_ui::theme::apply(&cc.egui_ctx);
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
             let mut app = app::SynthLabApp::new();
+            // Muted first: the device must open silent.
+            if muted {
+                app.keep_muted();
+            }
+            if audio_on {
+                app.start_audio();
+            }
             app.open_files(files);
             #[cfg(target_os = "macos")]
             {
@@ -74,13 +147,15 @@ fn file_arguments(args: &[String]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn live_bench(seconds: f64) -> anyhow::Result<()> {
+fn live_bench(options: LiveOptions) -> anyhow::Result<()> {
     eprintln!(
-        "live benchmark: {} tracks x {} voices, every effect on, {seconds} s",
+        "live benchmark: {} tracks x {} voices, every effect on, {} s{}",
         bench::TRACKS,
-        bench::VOICES
+        bench::VOICES,
+        options.seconds,
+        if options.mute { ", muted" } else { "" }
     );
-    let r = bench::run_live(bench::TRACKS, bench::VOICES, seconds)?;
+    let r = bench::run_live(bench::TRACKS, bench::VOICES, options)?;
     let s = &r.stats;
     let deadline_ms = r.frames_per_callback / r.sample_rate * 1000.0;
     println!(
@@ -93,8 +168,18 @@ fn live_bench(seconds: f64) -> anyhow::Result<()> {
         s.p99 * 100.0,
         s.max * 100.0
     );
+    println!(
+        "buffer             {} frames asked, {} to {} granted per callback",
+        r.requested_buffer, s.min_frames, s.max_frames
+    );
     println!("over the deadline  {} of {} callbacks", s.overruns, s.callbacks);
     println!("device xruns       {}", s.xruns);
+    println!(
+        "while loading      {} over the deadline, {} xruns, max {:.0}% (not in the counts above)",
+        r.loading.overruns,
+        r.loading.xruns,
+        r.loading.max * 100.0
+    );
     println!("dropped commands   {}", s.dropped_commands);
     println!("clock drift        {:.1} ms over {:.1} s", r.clock_drift_ms, r.seconds);
     Ok(())
@@ -120,7 +205,58 @@ fn offline_bench(seconds: f64) {
 
 #[cfg(test)]
 mod tests {
+    use synth_audio::host;
+
     use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Command, String> {
+        parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+    }
+
+    fn live(seconds: f64, buffer: u32, mute: bool) -> Command {
+        Command::LiveBench(LiveOptions { seconds, buffer, mute })
+    }
+
+    #[test]
+    fn the_live_bench_takes_a_length_a_buffer_size_and_mute() {
+        assert_eq!(parsed(&["--bench"]), Ok(live(20.0, host::PREFERRED_BUFFER, false)));
+        assert_eq!(parsed(&["--bench", "--mute"]), Ok(live(20.0, host::PREFERRED_BUFFER, true)));
+        assert_eq!(parsed(&["--bench", "1800", "--buffer", "256", "--mute"]), Ok(live(1800.0, 256, true)));
+        assert_eq!(parsed(&["--bench", "--mute", "--buffer", "256", "5"]), Ok(live(5.0, 256, true)));
+    }
+
+    /// A misspelt `--mute` must not leave the run audible.
+    #[test]
+    fn the_benches_refuse_what_they_do_not_understand() {
+        for args in [
+            &["--bench", "--muted"][..],
+            &["--bench", "-mute"],
+            &["--bench", "ten"],
+            &["--bench", "-1"],
+            &["--bench", "inf"],
+            &["--bench", "--buffer"],
+            &["--bench", "--buffer", "--mute"],
+            &["--bench", "--buffer", "0"],
+            &["--bench", "5", "10"],
+            &["--bench-offline", "--mute"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+        assert_eq!(parsed(&["--bench-offline"]), Ok(Command::OfflineBench(20.0)));
+        assert_eq!(parsed(&["--bench-offline", "5"]), Ok(Command::OfflineBench(5.0)));
+    }
+
+    #[test]
+    fn the_app_can_start_muted_and_with_audio_on() {
+        let app = |files: &[&str], muted, audio_on| {
+            Ok(Command::App { files: files.iter().map(PathBuf::from).collect(), muted, audio_on })
+        };
+        assert_eq!(parsed(&[]), app(&[], false, false));
+        assert_eq!(parsed(&["--mute"]), app(&[], true, false));
+        assert_eq!(parsed(&["--mute", "--audio-on"]), app(&[], true, true));
+        assert_eq!(parsed(&["/tmp/a.synthlab.json"]), app(&["/tmp/a.synthlab.json"], false, false));
+        assert_eq!(parsed(&["-psn_0_12345"]), app(&[], false, false));
+    }
 
     fn files(args: &[&str]) -> Vec<PathBuf> {
         file_arguments(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())

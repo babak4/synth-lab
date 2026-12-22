@@ -96,25 +96,105 @@ exact `when`, so no DC reaches the filter early).
 - Possible further savings if needed: skip oscillators whose mixer level is 0; a mono or shorter hall
   impulse; a quality setting.
 
-## Desktop (Rust, plan R3.2)
+## Desktop (Rust, plan R3.2 and R8.4)
 
-The desktop port has the same two tools, built on the graph the app uses (`synth-audio`):
+Target (plan R8.4): on an M1 Air, 8×8 with all effects and no xruns at a 256-frame buffer, idle CPU
+near zero, and a 30-minute memory soak. **All figures below are from an Apple M3 MacBook Air; the M1
+run is still open.**
 
-- **Live:** `cd desktop && cargo run -p synth-app --release -- --bench [seconds]` plays 8 tracks ×
-  8 held voices of the bench patch above (distortion, ping-pong delay, shared hall reverb) on the
-  default output device. It reports callback time per block as a share of the block's deadline
-  (p50, p99, max), callbacks that ran over the deadline, xruns the device reported, dropped
-  commands, and audio-clock drift against wall-clock time.
-- **Offline:** `cargo run -p synth-app --release -- --bench-offline [seconds]` renders the same
-  load without a device in 128-frame blocks and reports × real time. As in the browser, this
-  overstates headroom: it has no hard deadline.
+### Tools
 
-| Check | Result |
-| --- | --- |
-| Offline, 8×8, every effect on, shared hall, 48 kHz (one core of a cloud AMD EPYC VM, Linux, release build) | **2.1× real time**; block time p50 48%, p99 about 55% of the deadline; the max (65% to 237% across runs) follows the VM's scheduling |
-| Live on the Apple M3 | **not measured**: the build machine had no audio device |
-| Live on an M1 MacBook Air | **not measured**: needs a person with the hardware |
+All use the graph the app uses (`synth-audio`), with 8 tracks × 8 held voices of the bench patch
+above (distortion, ping-pong delay, shared hall reverb). Run them from `desktop/`.
 
-The 2.1× figure is below the 4× that plan milestone M1 asks for, but it comes from a shared cloud
-VM, not an M-series Mac, so it says nothing yet about the M1 target. Run both modes on the M3 and an
-M1 and record the results here before calling the desktop capacity target met.
+- **Live:** `cargo run -p synth-app --release -- --bench [seconds] [--buffer 256] [--mute]` plays on
+  the default output device. `--mute` sets the master gain to 0 from the first callback: the same
+  work, nothing heard (only the limiter's level detector has less to do). Without it the run is
+  audible. It reports callback time per block as a share of the block's deadline (p50, p99, max), the
+  frames per callback the device really gave, callbacks over the deadline, xruns (CoreAudio's
+  processor-overload notice), dropped commands and audio-clock drift. The counts and the maximum
+  leave out the first half second, while the tracks load, which has its own line.
+- **Offline:** `… -- --bench-offline [seconds]` renders the same load without a device, in 128-frame
+  blocks at 48 kHz, and reports × real time. It overstates headroom: it has no hard deadline.
+- **Soak:** `cargo build --release -p synth-app && scripts/soak.sh 1800 60 256` runs the muted live
+  benchmark and samples its resident memory and CPU time from outside with `ps`.
+- **The app itself:** `synth-lab --mute` holds its output at silence, and `--audio-on` opens the
+  device at launch, so its idle cost can be read with `ps` without touching it.
+
+### Conditions
+
+Apple M3, 16 GB, macOS 26.7.3, mains power, 2026-12-22. The default output was the headphone socket
+at **96 kHz**, which is twice the work and half the time per frame of the usual 48 kHz (256 frames are
+2.67 ms, 128 are 1.33 ms). The desktop was in ordinary use (browser and terminal; load average 3 to
+6), and another, idle Synth Lab process was open. Live runs differ with that, so treat single short
+runs with care.
+
+### Capacity
+
+Offline, 48 kHz, 20 s:
+
+| | Real time | Block time p50 / p99 |
+| --- | --- | --- |
+| Before R8.4 | 3.4–3.7× (below the 4× of plan milestone M1) | 28% / 30–58% |
+| After | **4.1–4.3×** | 24% / 28–40% |
+
+The ranges are a quieter and a busier spell of the same afternoon; run in alternation under one
+load, before and after gave 3.4–3.6× and 4.1×.
+
+The change: the distortion's oversampled shaper no longer shifts its 96-sample delay line four times
+per sample (that copy was about an eighth of the whole render), and adds its filter in four running
+totals. The output is the same (a test compares it with the plain form).
+
+Live, muted, 96 kHz, after that change:
+
+| Buffer | Length | p50 / p99 / max | Over the deadline | xruns |
+| --- | --- | --- | --- | --- |
+| **256** | **30 min** | 56% / 60% / 93% | **0** of 675,005 | **0** |
+| 256 | five runs of 60 s | 54–58% / 66–74% / 78–167% | 0 to 4 per run | 0 to 11 per run |
+| 128 (what the app asks for) | 5 min | 56% / 64% / 117% | 3 of 224,999 | 5 |
+| 128 | five runs of 60 s | 56–58% / 66–76% / 101–286% | 1 to 9 per run | 1 to 10 per run |
+
+The device granted exactly the buffer asked for in every run, and no command was dropped. The long
+run also had 1 xrun while loading. (In two of the five 60 s runs of each size, the counts include the
+loading.)
+
+**Verdict on the M3:** the 30-minute run at 256 frames had no xruns, but shorter runs while the
+machine was busier did, so "no xruns at 256" holds on a quiet machine and is not guaranteed. p99
+stays well under the deadline; the misses are rare single callbacks (the worst took nearly three
+times its deadline), which points to the thread being held up and not to the engine's average load.
+The cause was not isolated. **At the app's own 128-frame request, 8×8 at 96 kHz does miss now and
+then.** Asking for 256 instead would buy margin for 1.3 ms more latency (at 96 kHz; 2.7 ms at
+48 kHz); that is not changed here.
+
+### Idle
+
+The bundled app (`cargo xtask bundle --native`), window in front, left alone for a minute and then
+measured over the next minute (CPU time used ÷ 60 s, of one core):
+
+| State | CPU | Memory footprint (resident) |
+| --- | --- | --- |
+| Audio off | **0.0–0.1%** | 70–75 MB (109–113 MiB) |
+| Audio on, nothing playing, before R8.4 | 17.7% | 186 MB (100–143 MiB) |
+| Audio on, nothing playing, after | **0.7–1.0%** | 97 MB (111 MiB) |
+
+With audio on, the app used to redraw every frame for visualisers that did not change. It now redraws
+only while something sounds or is still falling (4 s after the last sound). The Modulation tab still
+redraws every frame with audio on, because its LFO marker always moves; that state was not measured.
+Headless tests check that an untouched app, and a silent one with audio on, ask for no frames.
+
+### Memory soak
+
+30 minutes of the muted live benchmark at 256 frames (`scripts/soak.sh`):
+
+| Minute | 1 | 3 | 5 | 10 | 15 | 20 | 25 | 29 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Resident (KiB) | 67,792 | 60,368 | 60,048 | 60,048 | 60,688 | 59,536 | 58,768 | 58,752 |
+
+No growth. It used about 55% of one core throughout (33 s of CPU a minute), and the audio clock
+ended 12 ms ahead of the system clock. This soaks the audio engine with notes held; it does not
+cover the window, editing, the sequencer or track changes over a long session.
+
+### Still open
+
+- Run all of the above on an M1 MacBook Air.
+- Latency (key → sound), UI frame time while playing, and a long session in the app itself.

@@ -32,6 +32,9 @@ pub struct Shared {
     /// Callbacks that took longer than the audio they rendered.
     overruns: AtomicU64,
     max_load: AtomicU32,
+    /// Fewest and most frames one callback asked for: what the device granted.
+    min_frames: AtomicU32,
+    max_frames: AtomicU32,
     load_hist: [AtomicU64; LOAD_BUCKETS],
     /// Voice states and LFO phases as of the latest callback.
     pub view: ViewCell,
@@ -44,6 +47,9 @@ pub struct CallbackStats {
     pub overruns: u64,
     pub xruns: u64,
     pub dropped_commands: u64,
+    /// Fewest and most frames one callback asked for (both 0 before the first).
+    pub min_frames: u32,
+    pub max_frames: u32,
     pub p50: f64,
     pub p99: f64,
     pub max: f64,
@@ -63,6 +69,8 @@ impl Shared {
             xruns: AtomicU64::new(0),
             overruns: AtomicU64::new(0),
             max_load: AtomicU32::new(0),
+            min_frames: AtomicU32::new(u32::MAX),
+            max_frames: AtomicU32::new(0),
             load_hist: std::array::from_fn(|_| AtomicU64::new(0)),
             view: ViewCell::default(),
         }
@@ -120,8 +128,11 @@ impl Shared {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Records one callback that used `load` of its deadline.
-    pub(crate) fn record_load(&self, load: f64) {
+    /// Records one callback of `frames` frames that used `load` of its deadline.
+    pub(crate) fn record_load(&self, frames: usize, load: f64) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        self.min_frames.fetch_min(frames, Ordering::Relaxed);
+        self.max_frames.fetch_max(frames, Ordering::Relaxed);
         self.callbacks.fetch_add(1, Ordering::Relaxed);
         if load > 1.0 {
             self.overruns.fetch_add(1, Ordering::Relaxed);
@@ -129,6 +140,11 @@ impl Shared {
         self.max_load.fetch_max((load.max(0.0) as f32).to_bits(), Ordering::Relaxed);
         let bucket = ((load / BUCKET_WIDTH) as usize).min(LOAD_BUCKETS - 1);
         self.load_hist[bucket].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Forgets the longest callback so far and returns it, to time a window of the run on its own.
+    pub(crate) fn take_max_load(&self) -> f64 {
+        f64::from(f32::from_bits(self.max_load.swap(0, Ordering::Relaxed)))
     }
 
     pub fn callback_stats(&self) -> CallbackStats {
@@ -151,6 +167,11 @@ impl Shared {
             overruns: self.overruns.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
             dropped_commands: self.dropped(),
+            min_frames: match self.min_frames.load(Ordering::Relaxed) {
+                u32::MAX => 0,
+                n => n,
+            },
+            max_frames: self.max_frames.load(Ordering::Relaxed),
             p50: if total == 0 { 0.0 } else { quantile(0.5) },
             p99: if total == 0 { 0.0 } else { quantile(0.99) },
             max: f64::from(f32::from_bits(self.max_load.load(Ordering::Relaxed))),
@@ -180,15 +201,20 @@ mod tests {
     #[test]
     fn callback_stats_report_quantiles_and_overruns() {
         let s = Shared::new(48_000.0);
+        assert_eq!((s.callback_stats().min_frames, s.callback_stats().max_frames), (0, 0));
         for _ in 0..98 {
-            s.record_load(0.1);
+            s.record_load(256, 0.1);
         }
-        s.record_load(0.5);
-        s.record_load(1.5);
+        s.record_load(512, 0.5);
+        s.record_load(128, 1.5);
         let st = s.callback_stats();
+        assert_eq!((st.min_frames, st.max_frames), (128, 512));
         assert_eq!((st.callbacks, st.overruns), (100, 1));
         assert!((st.p50 - 0.12).abs() < 1e-9, "{st:?}");
         assert!((st.p99 - 0.52).abs() < 1e-9, "{st:?}");
         assert!((st.max - 1.5).abs() < 1e-6);
+        assert!((s.take_max_load() - 1.5).abs() < 1e-6);
+        s.record_load(256, 0.25);
+        assert!((s.callback_stats().max - 0.25).abs() < 1e-6);
     }
 }

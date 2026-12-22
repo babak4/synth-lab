@@ -38,7 +38,8 @@ use eframe::egui::{self, Key, Modifiers, Ui};
 use synth_audio::{Controller, Feeder, Host, SeqTransport};
 use synth_content::HelpContent;
 use synth_core::contracts::{
-    AppEvent, AudioHost, EventBus, HostError, NoteSource, Project, Seconds, SynthEngine, VoiceState,
+    AppEvent, AudioHost, EventBus, HostError, MeterReading, NoteSource, Project, Seconds, SynthEngine,
+    VoiceState,
 };
 use synth_core::params::{ParamId, PatchParams, SectionId};
 use synth_core::pitch::mtof;
@@ -72,6 +73,11 @@ const HIDDEN_TICK: Duration = Duration::from_millis(100);
 /// How often frames are drawn while a file panel is on screen, so its answer is seen and the
 /// app behind it goes on.
 const PANEL_TICK: Duration = Duration::from_millis(16);
+/// A meter peak below this (-90 dBFS) is silence to the visualisers.
+const SILENT_PEAK: f32 = 3.2e-5;
+/// How long the visualisers are still drawn after the last sound, in seconds: the meter holds its
+/// peak for 1.2 s and then falls 60 dB at 24 dB a second.
+const SETTLE_SECONDS: f64 = 4.0;
 
 pub struct SynthLabApp {
     data_dir: Option<PathBuf>,
@@ -122,6 +128,10 @@ pub struct SynthLabApp {
     /// Why audio could not start, shown in the top bar until it starts.
     audio_error: Option<String>,
     master_db: Option<f64>,
+    /// The output is held at silence.
+    muted: bool,
+    /// The egui time up to which the visualisers have something to show.
+    draw_until: f64,
     /// What `settings.json` holds.
     stored: Settings,
     /// The last write of it failed, and was reported.
@@ -212,6 +222,8 @@ impl SynthLabApp {
             piano: PianoRollState::default(),
             audio_error: None,
             master_db: None,
+            muted: false,
+            draw_until: 0.0,
             stored: saved,
             settings_failed: false,
         };
@@ -434,8 +446,15 @@ impl SynthLabApp {
         }
     }
 
+    /// Holds the output at silence whatever the master volume says, for measurements (plan R8.4).
+    /// Call it before audio starts, so the device opens silent.
+    pub fn keep_muted(&mut self) {
+        self.muted = true;
+        self.sync_audio();
+    }
+
     /// Opens the output device (the top-bar button, or the first note played).
-    fn start_audio(&mut self) {
+    pub fn start_audio(&mut self) {
         if self.app.audio() != AudioState::Off {
             return;
         }
@@ -470,6 +489,52 @@ impl SynthLabApp {
         self.app.set_audio(AudioState::Off);
     }
 
+    /// Something is about to be seen or heard: draw until it has come to rest.
+    fn stir(&mut self, ctx: &egui::Context) {
+        self.draw_until = ctx.input(|i| i.time) + SETTLE_SECONDS;
+        if self.app.audio() == AudioState::On {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Takes the meter's reading, and says whether the visualisers have anything to animate. Audio on is not enough to draw
+    /// for: silent ones look the same every frame (plan R8.4). The LFO plot's marker is the
+    /// exception, so its tab keeps moving.
+    fn animate(&mut self, ctx: &egui::Context, voices: &[VoiceState]) -> (MeterReading, bool) {
+        let meter = self.host.meter();
+        let sounding = meter.peak > SILENT_PEAK
+            || !voices.is_empty()
+            || self.notes.borrow().held_count() > 0
+            || self.transport.is_running()
+            || self.try_this.sounding();
+        if sounding {
+            self.stir(ctx);
+        }
+        let animate = self.app.audio() == AudioState::On
+            && (ctx.input(|i| i.time) < self.draw_until || self.tabs.tab() == TabId::Modulation);
+        (meter, animate)
+    }
+
+    /// Unlatches the meter's clip indicator.
+    fn reset_clip(&mut self, ctx: &egui::Context) {
+        self.host.reset_clip();
+        // The meter shows it on a later frame.
+        self.stir(ctx);
+    }
+
+    /// Sends the frame's note events, with those of "Try this" and the transport. A note sent now
+    /// is heard, and published, only after this frame; audio just switched on or off changes what
+    /// the top bar, drawn as `shown`, says.
+    fn send_frame_events(&mut self, ctx: &egui::Context, mut events: Vec<AppEvent>, shown: AudioStatus) {
+        events.extend(self.try_this.take_events());
+        events.extend(self.transport.take_events());
+        if !events.is_empty() || (self.app.audio() == AudioState::On) != (shown == AudioStatus::On) {
+            self.stir(ctx);
+            ctx.request_repaint();
+        }
+        self.dispatch(events);
+    }
+
     /// Sends note events to the bus and, through the router, to the engines.
     fn dispatch(&mut self, events: Vec<AppEvent>) {
         self.router.forget_missing(&mut self.engines);
@@ -491,7 +556,7 @@ impl SynthLabApp {
         self.seq.set_metronome(self.transport.metronome());
         self.seq.pump();
         self.transport.pump();
-        let db = self.app.master_volume_db();
+        let db = if self.muted { f64::NEG_INFINITY } else { self.app.master_volume_db() };
         if self.master_db != Some(db) {
             self.master_db = Some(db);
             self.host.set_master_volume_db(db);
@@ -610,6 +675,7 @@ impl SynthLabApp {
             .engines
             .selected_mut()
             .map_or_else(|| (Vec::new(), 0.0), |e| (e.voice_states(), e.lfo_phase()));
+        let (meter, animate) = self.animate(&ctx, &voices);
         let params = self.editor.patch.patch().params;
         let notes = self.notes.borrow();
         let transport_model = TransportModel::from_stores(&self.transport, &self.editor.project);
@@ -626,6 +692,8 @@ impl SynthLabApp {
             project_menu: &mut self.project_menu,
             persistence: &mut self.persistence,
             host: &self.host,
+            meter,
+            animate,
             audio_error: self.audio_error.as_deref(),
             params,
             voices: &voices,
@@ -682,16 +750,14 @@ impl SynthLabApp {
             self.open_help(id);
         }
         if reset_clip {
-            self.host.reset_clip();
+            self.reset_clip(&ctx);
         }
         self.drive_panels(&ctx);
         if gesture {
             self.start_audio();
         }
         self.sync_audio();
-        events.extend(self.try_this.take_events());
-        events.extend(self.transport.take_events());
-        self.dispatch(events);
+        self.send_frame_events(&ctx, events, model.audio);
         self.sync_project(&ctx);
         self.keep_ticking(&ctx);
         self.return_help_focus(&ctx, help_was_open, focused);
@@ -721,6 +787,10 @@ struct Slots<'a> {
     project_menu: &'a mut ProjectMenu,
     persistence: &'a mut Persistence,
     host: &'a Host,
+    /// Read before drawing, as the read takes the peak.
+    meter: MeterReading,
+    /// Whether to go on drawing the output strip's frames.
+    animate: bool,
     audio_error: Option<&'a str>,
     params: PatchParams,
     voices: &'a [VoiceState],
@@ -795,10 +865,10 @@ impl ShellSlots for Slots<'_> {
         let input = OutputInput {
             analyser: self.host.analyser(),
             sample_rate: self.host.sample_rate(),
-            meter: self.host.meter(),
+            meter: self.meter,
             held_hz,
             a4: self.params.master_tune,
-            running: self.app.audio() == AudioState::On,
+            animate: self.animate,
         };
         shell::zone(ui, "Output", |ui| {
             self.reset_clip |= visualisers::output_strip(ui, &input).reset_clip;
@@ -879,6 +949,87 @@ mod tests {
         key(&mut h, egui::Key::Z, false);
         assert_eq!(h.state().notes.borrow().held_count(), 0);
         assert_eq!(h.state().notes.borrow().last(), Some(48));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_muted_app_renders_silence_whatever_the_volume() {
+        let dir = temp_dir("app-muted");
+        let mut app = SynthLabApp::with_data_dir(Some(dir.clone()));
+        app.keep_muted();
+        let mut h = harness(app);
+        let mut g = h.state().host.controller().connect(48_000.0);
+        h.state_mut().app.set_global(ParamId::MasterVolume, 0.0);
+        h.run_steps(2);
+        note(&mut h, 60, true);
+        let mut buf = vec![1.0f32; 512];
+        for _ in 0..50 {
+            g.render(&mut buf, 2);
+            assert!(buf.iter().all(|&s| s == 0.0));
+        }
+        assert_eq!(voices(&h, &selected(&h)), 1, "the note plays, unheard");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Plan R8.4: left alone with audio off, the app draws nothing.
+    #[test]
+    fn an_untouched_app_asks_for_no_more_frames() {
+        let dir = temp_dir("app-idle");
+        let mut h = Harness::builder().with_size(shell::DEFAULT_WINDOW_SIZE).build_ui_state(
+            |ui, app: &mut SynthLabApp| app.frame(ui),
+            SynthLabApp::with_data_dir(Some(dir.clone())),
+        );
+        for tab in synth_core::tabs::TABS {
+            h.state_mut().tabs.select(tab);
+            h.run_steps(8);
+            let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert_eq!(delay, Duration::MAX, "{tab:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether the frame just drawn asked for another.
+    fn drawing(h: &Harness<'_, SynthLabApp>) -> bool {
+        h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay != Duration::MAX
+    }
+
+    /// Past the time the visualisers take to come to rest (each step is a quarter of a second).
+    const REST_STEPS: usize = 24;
+
+    /// Plan R8.4: audio on with nothing playing draws nothing either.
+    #[test]
+    fn with_audio_on_and_silent_the_app_stops_drawing() {
+        let (mut h, mut g, dir) = rendering("app-idle-audio");
+        render(&mut g, 0.1);
+        h.run_steps(REST_STEPS);
+        assert!(!drawing(&h));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_is_drawn_until_it_has_died_away() {
+        let (mut h, mut g, dir) = rendering("app-idle-note");
+        key(&mut h, egui::Key::Z, true);
+        render(&mut g, 0.2);
+        h.run_steps(REST_STEPS);
+        assert!(drawing(&h), "a held note is drawn however long it is held");
+        key(&mut h, egui::Key::Z, false);
+        assert!(drawing(&h), "the release is drawn");
+        render(&mut g, 5.0);
+        h.run_steps(2);
+        assert!(drawing(&h), "the meter is still falling");
+        h.run_steps(REST_STEPS);
+        assert!(!drawing(&h));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The LFO plot's marker goes round whether or not anything sounds.
+    #[test]
+    fn with_audio_on_the_lfo_plot_keeps_moving() {
+        let (mut h, _g, dir) = rendering("app-idle-lfo");
+        h.state_mut().tabs.select(TabId::Modulation);
+        h.run_steps(REST_STEPS);
+        assert!(drawing(&h));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

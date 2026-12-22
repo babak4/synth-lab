@@ -24,8 +24,8 @@ pub struct OutputInput<'a> {
     pub held_hz: Option<f64>,
     /// Master tune, for the spectrum's note gridlines.
     pub a4: f64,
-    /// Whether audio is running; only then is the next frame requested.
-    pub running: bool,
+    /// Whether there is anything to animate; only then is the next frame requested.
+    pub animate: bool,
 }
 
 impl std::fmt::Debug for OutputInput<'_> {
@@ -35,7 +35,7 @@ impl std::fmt::Debug for OutputInput<'_> {
             .field("meter", &self.meter)
             .field("held_hz", &self.held_hz)
             .field("a4", &self.a4)
-            .field("running", &self.running)
+            .field("animate", &self.animate)
             .finish_non_exhaustive()
     }
 }
@@ -48,9 +48,9 @@ pub struct OutputStripResponse {
 }
 
 /// Draws scope, spectrum and meter in a row across the available width (the scope and spectrum
-/// share it 140 to 220, as in the JS), and requests the next frame while audio runs.
+/// share it 140 to 220, as in the JS), and requests the next frame while there is something to animate.
 pub fn output_strip(ui: &mut Ui, input: &OutputInput<'_>) -> OutputStripResponse {
-    request_repaint_while_running(ui.ctx(), input.running);
+    request_repaint_while_running(ui.ctx(), input.animate);
     let dt = frame_dt(ui.ctx());
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
