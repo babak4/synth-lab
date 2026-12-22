@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use eframe::egui;
+use synth_core::project_file::PROJECT_FILE_EXTENSION;
 use synth_ui::panels::{PanelPurpose, PanelRequest};
 
 use super::SynthLabApp;
@@ -68,12 +69,35 @@ impl SynthLabApp {
         let project = self.project_menu.take_panel_request();
         let preset = self.preset_menu.take_panel_request(&self.presets);
         if self.panel.is_none()
-            && let Some(chooser) = &mut self.chooser
             && let Some(request) = project.or(preset)
         {
-            let answer = chooser.show(&request);
-            self.panel = Some((request.purpose, answer));
-            ctx.request_repaint();
+            self.show_panel(ctx, request);
+        }
+    }
+
+    fn show_panel(&mut self, ctx: &egui::Context, request: PanelRequest) {
+        let Some(chooser) = &mut self.chooser else { return };
+        let answer = chooser.show(&request);
+        self.panel = Some((request.purpose, answer));
+        ctx.request_repaint();
+    }
+
+    /// Saves the project to the file chosen in a save panel, under a project file name. The panel
+    /// only asked about replacing the name it was given, so when the corrected name is taken it is
+    /// shown again with that name; choosing it then saves.
+    fn save_chosen(&mut self, ctx: &egui::Context, chosen: &Path) {
+        let path = project_path(chosen);
+        if path != chosen && path.exists() {
+            self.show_panel(
+                ctx,
+                PanelRequest {
+                    purpose: PanelPurpose::SaveProject,
+                    directory: path.parent().map(Path::to_path_buf),
+                    file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                },
+            );
+        } else {
+            self.project_menu.save_file(&path, &self.editor.project, &mut self.project_file);
         }
     }
 
@@ -82,9 +106,7 @@ impl SynthLabApp {
             PanelPurpose::OpenProject => {
                 self.project_menu.open_file(path, &mut self.editor.project, &mut self.project_file);
             }
-            PanelPurpose::SaveProject => {
-                self.project_menu.save_file(path, &self.editor.project, &mut self.project_file);
-            }
+            PanelPurpose::SaveProject => self.save_chosen(ctx, path),
             PanelPurpose::ImportPreset => {
                 self.preset_menu.import_file(path, &mut self.presets, &mut self.editor.patch);
             }
@@ -93,6 +115,24 @@ impl SynthLabApp {
             }
         }
     }
+}
+
+/// `path` with its name ending in `.synthlab.json`, which drag and drop and the file association
+/// need. A save panel selects only the part before `.json`, so typing over the suggested name
+/// loses `.synthlab`.
+fn project_path(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return path.to_path_buf();
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(PROJECT_FILE_EXTENSION) {
+        return path.to_path_buf();
+    }
+    let stem = [".json", ".synthlab"]
+        .iter()
+        .find(|suffix| lower.ends_with(**suffix))
+        .map_or(&*name, |suffix| &name[..name.len() - suffix.len()]);
+    path.with_file_name(format!("{stem}{PROJECT_FILE_EXTENSION}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -318,6 +358,60 @@ mod tests {
     }
 
     #[test]
+    fn project_paths_end_in_the_project_suffix() {
+        for (chosen, wanted) in [
+            ("song.synthlab.json", "song.synthlab.json"),
+            ("Song.SynthLab.JSON", "Song.SynthLab.JSON"),
+            ("song.json", "song.synthlab.json"),
+            ("song.JSON", "song.synthlab.json"),
+            ("song.synthlab", "song.synthlab.json"),
+            ("song", "song.synthlab.json"),
+            ("my.song.json", "my.song.synthlab.json"),
+            ("Été.json", "Été.synthlab.json"),
+        ] {
+            let dir = Path::new("/music");
+            assert_eq!(project_path(&dir.join(chosen)), dir.join(wanted), "{chosen}");
+        }
+    }
+
+    #[test]
+    fn a_save_name_without_the_project_suffix_gets_it() {
+        let mut f = Fixture::new("panel-suffix");
+        f.set_tempo(99.0);
+        f.menu(MenuCommand::SaveProjectAs);
+        f.answer(Some(&f.dir.join("mysong.json")));
+        let path = f.dir.join("mysong.synthlab.json");
+        assert_eq!(saved_tempo(&path), 99.0);
+        assert!(!f.dir.join("mysong.json").exists());
+        assert_eq!(f.h.state().project_menu.file(), Some(path.as_path()));
+        assert!(!f.unsaved());
+        assert_eq!(f.shown(), 1);
+    }
+
+    #[test]
+    fn a_corrected_name_that_exists_is_asked_about_before_it_is_replaced() {
+        let mut f = Fixture::new("panel-suffix-taken");
+        let taken = f.project_file("mysong.synthlab.json", 60.0);
+        f.set_tempo(99.0);
+        f.menu(MenuCommand::SaveProjectAs);
+        f.answer(Some(&f.dir.join("mysong.json")));
+        // Nothing written; the panel is back with the real name, so it can ask about replacing it.
+        assert_eq!(saved_tempo(&taken), 60.0);
+        assert!(!f.dir.join("mysong.json").exists());
+        assert!(f.unsaved());
+        assert_eq!(f.shown(), 2);
+        let request = f.last();
+        assert_eq!(request.purpose, PanelPurpose::SaveProject);
+        assert_eq!(request.directory.as_deref(), Some(f.dir.as_path()));
+        assert_eq!(request.file_name.as_deref(), Some("mysong.synthlab.json"));
+        // Choosing that name replaces the file, without another panel.
+        f.answer(Some(&taken));
+        assert_eq!(saved_tempo(&taken), 99.0);
+        assert!(!f.unsaved());
+        assert_eq!(f.shown(), 2);
+    }
+
+    #[test]
     fn cancelling_a_panel_changes_nothing() {
         let mut f = Fixture::new("panel-cancel");
         f.set_tempo(99.0);
@@ -327,6 +421,7 @@ mod tests {
             MenuCommand::SaveProject,
             MenuCommand::SaveProjectAs,
             MenuCommand::ImportPreset,
+            MenuCommand::ExportPreset,
         ] {
             let before = f.shown();
             f.menu(command);
@@ -338,6 +433,9 @@ mod tests {
         assert_eq!(f.h.state().project_menu.file(), None);
         assert_eq!(f.h.state().presets.current_id().map(str::to_owned), preset);
         assert!(!f.h.state().project_menu.is_open());
+        // An export, written or not, says so.
+        assert_eq!(f.h.query_all_by_label_contains("Exported").count(), 0);
+        assert_eq!(f.h.query_all_by_label_contains("Could not write").count(), 0);
     }
 
     #[test]

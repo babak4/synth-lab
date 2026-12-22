@@ -195,15 +195,8 @@ impl ProjectMenu {
             if !name.ends_with(".synthlab.json") {
                 continue;
             }
-            match f.bytes().map(String::from_utf8) {
-                Ok(Ok(text)) => {
-                    self.notice = None;
-                    if file.open_text(project, &text) {
-                        self.file = Some(location.to_path_buf());
-                    }
-                }
-                _ => self.set_notice(file, read_error(location)),
-            }
+            let text = f.bytes().ok().and_then(|b| String::from_utf8(b).ok());
+            self.open_read(location, text, project, file);
         }
     }
 
@@ -419,7 +412,19 @@ impl ProjectMenu {
         project: &mut ProjectStore,
         file: &mut ProjectFileStore,
     ) -> bool {
-        let opened = if let Ok(text) = std::fs::read_to_string(path) {
+        self.open_read(path, std::fs::read_to_string(path).ok(), project, file)
+    }
+
+    /// Opens the text read from `path`, `None` when it could not be read; see
+    /// [`ProjectMenu::open_file`].
+    fn open_read(
+        &mut self,
+        path: &Path,
+        text: Option<String>,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+    ) -> bool {
+        let opened = if let Some(text) = text {
             self.notice = None;
             file.open_text(project, &text)
         } else {
@@ -516,8 +521,10 @@ pub fn iso_timestamp(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use egui::DroppedFile;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use synth_core::contracts::Project;
@@ -543,9 +550,63 @@ mod tests {
         let file = ProjectFileStore::new(&project);
         let state = State { menu: ProjectMenu::new(), project, file, persistence: Persistence::new(dir) };
         Harness::builder().with_size(vec2(1000.0, 600.0)).build_ui_state(
-            |ui, s: &mut State| s.menu.show(ui, &mut s.project, &mut s.file, &mut s.persistence),
+            |ui, s: &mut State| {
+                s.menu.handle_dropped_files(ui.ctx(), &mut s.project, &mut s.file);
+                s.menu.show(ui, &mut s.project, &mut s.file, &mut s.persistence);
+            },
             state,
         )
+    }
+
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+
+    impl DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    fn drop_on(h: &mut Harness<'static, State>, path: PathBuf) {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(path)));
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn a_dropped_project_file_opens() {
+        let dir = temp_dir("drop");
+        let mut h = harness(&dir);
+        let path = dir.join("song.synthlab.json");
+        let project = Project { tempo: 72.0, ..Project::default() };
+        let text = synth_core::project_file::serialise_project(&project, "2026-05-05T10:00:00.000Z");
+        std::fs::write(&path, text).unwrap();
+        drop_on(&mut h, path.clone());
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(!h.state().menu.is_open());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dropped_unreadable_project_file_opens_the_panel_to_say_why() {
+        let dir = temp_dir("drop-bad");
+        let bad = dir.join("bad.synthlab.json");
+        std::fs::write(&bad, "{ not json").unwrap();
+        for (path, says) in
+            [(bad, "Could not open this file"), (dir.join("gone.synthlab.json"), "Could not read")]
+        {
+            let mut h = harness(&dir);
+            h.state_mut().project.set_tempo(99.0);
+            drop_on(&mut h, path);
+            assert_eq!(h.state().project.project().tempo, 99.0);
+            assert_eq!(h.state().menu.file(), None);
+            assert!(h.query_all_by_label_contains(says).next().is_some(), "{says}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
