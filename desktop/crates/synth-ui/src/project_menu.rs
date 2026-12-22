@@ -67,7 +67,7 @@ pub enum Requested {
 }
 
 /// What the Project panel is asking before it discards changes not saved to a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Question {
     New,
     Open(PathBuf),
@@ -361,7 +361,9 @@ impl ProjectMenu {
                     }
                 });
                 if let Some(question) = &self.question {
-                    question_group(ui, question, actions);
+                    // Each question has its own widget ids, so that one replacing another does
+                    // not inherit the keyboard focus, which Enter would then answer it with.
+                    ui.push_id(question, |ui| question_group(ui, question, actions));
                 }
                 if let Some(m) = message {
                     let p = theme::palette(ui.ctx());
@@ -552,7 +554,7 @@ fn question_group(ui: &mut Ui, question: &Question, actions: &mut Vec<Action>) {
         Question::Open(path) => (
             format!(
                 "Discard the changes that are not saved to a file and open {}?",
-                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
+                file_and_folder(path, std::env::var_os("HOME").as_deref().map(Path::new))
             ),
             DISCARD_AND_OPEN_LABEL,
             Action::ConfirmOpen(path.clone()),
@@ -569,6 +571,21 @@ fn question_group(ui: &mut Ui, question: &Question, actions: &mut Vec<Action>) {
             }
         });
     });
+}
+
+/// `path` as "name from folder", so that files of the same name read differently. A folder under
+/// `home` starts with `~`.
+fn file_and_folder(path: &Path, home: Option<&Path>) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return name.into_owned();
+    };
+    let folder = match home.and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
+    };
+    format!("{name} from {folder}")
 }
 
 /// The window title: the project name. With `dot`, for windows that have no "document edited"
@@ -691,7 +708,7 @@ mod tests {
     }
 
     fn question_shown(h: &Harness<'static, State>, name: &str) -> bool {
-        h.query_all_by_label_contains(&format!("open {name}?")).next().is_some()
+        h.query_all_by_label_contains(&format!("open {name} from ")).next().is_some()
     }
 
     /// Work at tempo 99 that is not in the file last saved to, `current.synthlab.json`.
@@ -772,6 +789,122 @@ mod tests {
         assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
         assert_eq!(h.state().project.project().tempo, 99.0);
         assert_eq!(h.state().menu.file(), Some(current.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gives `button` the keyboard focus, as Tab does.
+    fn focus(h: &mut Harness<'static, State>, button: &str) {
+        h.get_by_label(button).focus();
+        h.run_steps(2);
+    }
+
+    fn press_enter(h: &mut Harness<'static, State>) {
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+    }
+
+    /// The questions' buttons are only safe to focus if a later question does not inherit it.
+    #[test]
+    fn enter_on_a_focused_answer_confirms_its_own_question() {
+        let dir = temp_dir("focus-own");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, _) = unsaved_work(&dir);
+        drop_on(&mut h, path);
+        focus(&mut h, DISCARD_AND_OPEN_LABEL);
+        press_enter(&mut h);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replacing_the_new_project_question_does_not_take_its_focus() {
+        let dir = temp_dir("focus-new-then-drop");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        let s = h.state_mut();
+        s.menu.command(ProjectCommand::New, &mut s.project, &mut s.file);
+        h.run_steps(3);
+        focus(&mut h, "Start new project");
+        drop_on(&mut h, path);
+        press_enter(&mut h);
+        assert_kept(&h, &current, generation);
+        assert!(question_shown(&h, "song.synthlab.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_project_replacing_a_file_question_does_not_take_its_focus() {
+        let dir = temp_dir("focus-drop-then-new");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        drop_on(&mut h, path);
+        focus(&mut h, DISCARD_AND_OPEN_LABEL);
+        let s = h.state_mut();
+        s.menu.command(ProjectCommand::New, &mut s.project, &mut s.file);
+        h.run_steps(3);
+        press_enter(&mut h);
+        assert_kept(&h, &current, generation);
+        h.get_by_label("Start new project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_later_file_does_not_take_the_focus_of_the_one_it_replaces() {
+        let dir = temp_dir("focus-drop-then-drop");
+        let first = project_at(&dir, "first.synthlab.json", 72.0);
+        let second = project_at(&dir, "second.synthlab.json", 64.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        drop_on(&mut h, first);
+        focus(&mut h, DISCARD_AND_OPEN_LABEL);
+        drop_on(&mut h, second);
+        press_enter(&mut h);
+        assert_kept(&h, &current, generation);
+        assert!(question_shown(&h, "second.synthlab.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_question_tells_apart_files_of_the_same_name() {
+        let dir = temp_dir("same-name");
+        let (mut h, _) = unsaved_work(&dir);
+        for folder in ["monday", "tuesday"] {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            drop_on(&mut h, project_at(&folder, "song.synthlab.json", 72.0));
+            let shown = format!("open song.synthlab.json from {}?", folder.display());
+            assert!(h.query_all_by_label_contains(&shown).next().is_some(), "{shown}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_under_home_is_named_from_the_tilde() {
+        let home = Path::new("/Users/someone");
+        for (path, shown) in [
+            ("/Users/someone/Music/song.synthlab.json", "song.synthlab.json from ~/Music"),
+            ("/Users/someone/song.synthlab.json", "song.synthlab.json from ~"),
+            ("/Volumes/usb/song.synthlab.json", "song.synthlab.json from /Volumes/usb"),
+            ("song.synthlab.json", "song.synthlab.json"),
+        ] {
+            assert_eq!(file_and_folder(Path::new(path), Some(home)), shown);
+        }
+    }
+
+    #[test]
+    fn a_file_gone_before_the_answer_keeps_the_work_and_says_so() {
+        let dir = temp_dir("gone-before-answer");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        drop_on(&mut h, path.clone());
+        std::fs::remove_file(&path).unwrap();
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(3);
+        assert_kept(&h, &current, generation);
+        assert!(h.query_all_by_label_contains("Could not read").next().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -900,7 +1033,7 @@ mod tests {
         h.state_mut().project.set_tempo(99.0);
         assert_eq!(request(&mut h, &path), Requested::Asked);
         assert_eq!(h.state().project.project().tempo, 99.0);
-        assert!(h.query_all_by_label_contains("open song.synthlab.json?").next().is_some());
+        assert!(h.query_all_by_label_contains("open song.synthlab.json from ").next().is_some());
 
         h.get_by_label("Cancel").click();
         h.run_steps(2);

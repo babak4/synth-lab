@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 use eframe::egui;
 use synth_core::project_file::PROJECT_FILE_EXTENSION;
 use synth_ui::panels::{PanelPurpose, PanelRequest};
+use synth_ui::project_menu::Requested;
 
 use super::SynthLabApp;
 
@@ -104,7 +105,12 @@ impl SynthLabApp {
     fn panel_chose(&mut self, ctx: &egui::Context, purpose: &PanelPurpose, path: &Path) {
         match purpose {
             PanelPurpose::OpenProject => {
-                self.project_menu.open_requested(path, &mut self.editor.project, &mut self.project_file);
+                let outcome =
+                    self.project_menu.open_requested(path, &mut self.editor.project, &mut self.project_file);
+                if outcome == Requested::Asked {
+                    // The question must be seen.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                }
             }
             PanelPurpose::SaveProject => self.save_chosen(ctx, path),
             PanelPurpose::ImportPreset => {
@@ -461,7 +467,7 @@ mod tests {
     }
 
     fn asking_about(f: &Fixture, name: &str) -> bool {
-        f.h.query_all_by_label_contains(&format!("open {name}?")).next().is_some()
+        f.h.query_all_by_label_contains(&format!("open {name} from ")).next().is_some()
     }
 
     /// Tempo 99 and a turned cutoff, neither in a file.
@@ -520,6 +526,25 @@ mod tests {
         assert_eq!(f.tempo(), 61.0);
         assert_eq!(f.h.state().project_menu.file(), Some(second.as_path()));
         assert!(!f.unsaved());
+    }
+
+    /// The question must be seen, so a window minimised meanwhile comes back.
+    #[test]
+    fn a_chosen_file_that_is_asked_about_restores_the_window() {
+        let mut f = Fixture::new("panel-restore");
+        let path = f.project_file("song.synthlab.json", 72.0);
+        let restore = egui::ViewportCommand::Minimized(false);
+        for unsaved in [false, true] {
+            if unsaved {
+                f.set_tempo(99.0);
+            }
+            f.menu(MenuCommand::OpenProject);
+            f.panels.borrow_mut().answers.push(Some(path.clone()));
+            f.h.step();
+            let sent = &f.h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(sent.contains(&restore), unsaved, "unsaved {unsaved}: {sent:?}");
+            f.h.run_steps(2);
+        }
     }
 
     #[test]
