@@ -158,6 +158,19 @@ The device granted exactly the buffer asked for in every run, and no command was
 run also had 1 xrun while loading. (In two of the five 60 s runs of each size, the counts include the
 loading.)
 
+Live, muted, 96 kHz, 60 s each, **before** that change (counts include the loading):
+
+| Buffer | p50 / p99 / max | Over the deadline | xruns |
+| --- | --- | --- | --- |
+| 256 | 62% / 70% / 84% | 0 | 0 |
+| 128 | 62% / 72% / 82% | 0 | 0 |
+| 256 | 62% / 70% / 81% | 0 | 0 |
+| 128 | 62% / 72% / 123% | 2 | 3 |
+
+These ran earlier in the day than the runs after the change, and the machine's load varied between
+them, so the two sets do not compare for xruns: the fewer misses here are not evidence that the
+older code held the deadline better. Its typical load was higher (p50 62% against 54–58%).
+
 **Verdict on the M3:** the 30-minute run at 256 frames had no xruns, but shorter runs while the
 machine was busier did, so "no xruns at 256" holds on a quiet machine and is not guaranteed. p99
 stays well under the deadline; the misses are rare single callbacks (the worst took nearly three
@@ -176,11 +189,15 @@ measured over the next minute (CPU time used ÷ 60 s, of one core):
 | Audio off | **0.0–0.1%** | 70–75 MB (109–113 MiB) |
 | Audio on, nothing playing, before R8.4 | 17.7% | 186 MB (100–143 MiB) |
 | Audio on, nothing playing, after | **0.7–1.0%** | 97 MB (111 MiB) |
+| Audio on, nothing playing, Modulation tab, before | 16.9% | 183 MB (108–114 MiB) |
+| Audio on, nothing playing, Modulation tab, after | **1.0%** | 97 MB (137 MiB) |
 
 With audio on, the app used to redraw every frame for visualisers that did not change. It now redraws
-only while something sounds or is still falling (4 s after the last sound). The Modulation tab still
-redraws every frame with audio on, because its LFO marker always moves; that state was not measured.
-Headless tests check that an untouched app, and a silent one with audio on, ask for no frames.
+only while something sounds or is still falling (4 s after the last sound), or the transport plays.
+That includes the Modulation tab: its LFO marker holds still while nothing sounds, which matters
+because the app reopens on the tab it was left on (measured by setting `"tab": "modulation"` in
+`settings.json` under `SYNTH_LAB_DATA_DIR`). Headless tests check that an untouched app, and a silent
+one with audio on, ask for no frames, and that a note or Play draws at the full rate.
 
 ### Memory soak
 

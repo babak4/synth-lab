@@ -24,6 +24,12 @@ use synth_ui::shell;
 /// Length of a benchmark run when none is given, in seconds.
 const BENCH_SECONDS: f64 = 20.0;
 
+/// Holds the app's output at silence (plan R8.4).
+const MUTE: &str = "--mute";
+/// Opens the audio device at launch (plan R8.4).
+const AUDIO_ON: &str = "--audio-on";
+const APP_FLAGS: [&str; 2] = [MUTE, AUDIO_ON];
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -45,8 +51,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
         },
         _ => Ok(Command::App {
             files: file_arguments(args),
-            muted: args.iter().any(|a| a == "--mute"),
-            audio_on: args.iter().any(|a| a == "--audio-on"),
+            muted: args.iter().any(|a| a == MUTE),
+            audio_on: args.iter().any(|a| a == AUDIO_ON),
         }),
     }
 }
@@ -135,14 +141,14 @@ fn main() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))
 }
 
-/// The files named on the command line, made absolute. A command line that starts with an option
-/// names none.
+/// The files named on the command line, made absolute. The app's own flags are passed over; a
+/// command line that otherwise starts with an option is the system's, and names none.
 fn file_arguments(args: &[String]) -> Vec<PathBuf> {
-    if args.first().is_none_or(|first| first.starts_with('-')) {
+    let mut args = args.iter().filter(|a| !APP_FLAGS.contains(&a.as_str())).peekable();
+    if args.peek().is_none_or(|first| first.starts_with('-')) {
         return Vec::new();
     }
-    args.iter()
-        .filter(|a| !a.starts_with('-'))
+    args.filter(|a| !a.starts_with('-'))
         .map(|a| std::path::absolute(a).unwrap_or_else(|_| PathBuf::from(a)))
         .collect()
 }
@@ -256,6 +262,17 @@ mod tests {
         assert_eq!(parsed(&["--mute", "--audio-on"]), app(&[], true, true));
         assert_eq!(parsed(&["/tmp/a.synthlab.json"]), app(&["/tmp/a.synthlab.json"], false, false));
         assert_eq!(parsed(&["-psn_0_12345"]), app(&[], false, false));
+    }
+
+    /// The app's own flags do not stop a file named after them from opening.
+    #[test]
+    fn a_file_named_with_the_apps_flags_is_opened() {
+        let app = |muted, audio_on| {
+            Ok(Command::App { files: vec![PathBuf::from("/tmp/a.synthlab.json")], muted, audio_on })
+        };
+        assert_eq!(parsed(&["--mute", "/tmp/a.synthlab.json"]), app(true, false));
+        assert_eq!(parsed(&["--mute", "--audio-on", "/tmp/a.synthlab.json"]), app(true, true));
+        assert_eq!(parsed(&["--audio-on", "/tmp/a.synthlab.json", "--mute"]), app(true, true));
     }
 
     fn files(args: &[&str]) -> Vec<PathBuf> {

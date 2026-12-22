@@ -497,9 +497,9 @@ impl SynthLabApp {
         }
     }
 
-    /// Takes the meter's reading, and says whether the visualisers have anything to animate. Audio on is not enough to draw
-    /// for: silent ones look the same every frame (plan R8.4). The LFO plot's marker is the
-    /// exception, so its tab keeps moving.
+    /// Takes the meter's reading, and says whether the visualisers have anything to animate. Audio
+    /// on is not enough to draw for (plan R8.4): silent ones look the same every frame, and the LFO
+    /// plot's marker holds still until something sounds.
     fn animate(&mut self, ctx: &egui::Context, voices: &[VoiceState]) -> (MeterReading, bool) {
         let meter = self.host.meter();
         let sounding = meter.peak > SILENT_PEAK
@@ -510,8 +510,7 @@ impl SynthLabApp {
         if sounding {
             self.stir(ctx);
         }
-        let animate = self.app.audio() == AudioState::On
-            && (ctx.input(|i| i.time) < self.draw_until || self.tabs.tab() == TabId::Modulation);
+        let animate = self.app.audio() == AudioState::On && ctx.input(|i| i.time) < self.draw_until;
         (meter, animate)
     }
 
@@ -988,9 +987,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Whether the frame just drawn asked for another.
-    fn drawing(h: &Harness<'_, SynthLabApp>) -> bool {
-        h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay != Duration::MAX
+    /// How soon the frame just drawn asked for another: zero is the full frame rate, and
+    /// `Duration::MAX` is never.
+    fn next_frame(h: &Harness<'_, SynthLabApp>) -> Duration {
+        h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
     }
 
     /// Past the time the visualisers take to come to rest (each step is a quarter of a second).
@@ -1002,7 +1002,7 @@ mod tests {
         let (mut h, mut g, dir) = rendering("app-idle-audio");
         render(&mut g, 0.1);
         h.run_steps(REST_STEPS);
-        assert!(!drawing(&h));
+        assert_eq!(next_frame(&h), Duration::MAX);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1012,24 +1012,44 @@ mod tests {
         key(&mut h, egui::Key::Z, true);
         render(&mut g, 0.2);
         h.run_steps(REST_STEPS);
-        assert!(drawing(&h), "a held note is drawn however long it is held");
+        assert_eq!(next_frame(&h), Duration::ZERO, "a held note is drawn however long it is held");
         key(&mut h, egui::Key::Z, false);
-        assert!(drawing(&h), "the release is drawn");
+        assert_eq!(next_frame(&h), Duration::ZERO, "the release is drawn");
         render(&mut g, 5.0);
         h.run_steps(2);
-        assert!(drawing(&h), "the meter is still falling");
+        assert_eq!(next_frame(&h), Duration::ZERO, "the meter is still falling");
         h.run_steps(REST_STEPS);
-        assert!(!drawing(&h));
+        assert_eq!(next_frame(&h), Duration::MAX);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The LFO plot's marker goes round whether or not anything sounds.
+    /// The tab is remembered between runs, so its LFO marker must not keep a silent app busy.
     #[test]
-    fn with_audio_on_the_lfo_plot_keeps_moving() {
-        let (mut h, _g, dir) = rendering("app-idle-lfo");
+    fn the_lfo_marker_moves_only_while_something_sounds() {
+        let (mut h, mut g, dir) = rendering("app-idle-lfo");
         h.state_mut().tabs.select(TabId::Modulation);
         h.run_steps(REST_STEPS);
-        assert!(drawing(&h));
+        assert_eq!(next_frame(&h), Duration::MAX);
+        key(&mut h, egui::Key::Z, true);
+        render(&mut g, 0.2);
+        h.run_steps(REST_STEPS);
+        assert_eq!(next_frame(&h), Duration::ZERO);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty project plays in silence, but its playhead moves.
+    #[test]
+    fn play_with_audio_on_keeps_the_app_drawing() {
+        let (mut h, _g, dir) = rendering("app-idle-play");
+        key(&mut h, egui::Key::Space, true);
+        assert!(h.state().transport.is_running());
+        h.run_steps(REST_STEPS);
+        assert_eq!(next_frame(&h), Duration::ZERO);
+        key(&mut h, egui::Key::Space, false);
+        key(&mut h, egui::Key::Space, true);
+        assert!(!h.state().transport.is_running());
+        h.run_steps(REST_STEPS);
+        assert_eq!(next_frame(&h), Duration::MAX);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
