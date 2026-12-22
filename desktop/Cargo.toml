@@ -33,6 +33,10 @@ realfft = "3.5.1"
 assert_no_alloc = "1.1.2"
 cpal = "0.18.2"
 rtrb = "0.3.6"
+# MIT; native macOS open and save panels (R8).
+rfd = { version = "=0.18.0", default-features = false }
+# Apache-2.0; the windowing under eframe, named for the window handle and the macOS edited dot.
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

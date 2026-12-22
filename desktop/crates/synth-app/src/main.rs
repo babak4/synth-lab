@@ -37,7 +37,11 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(|cc| {
             synth_ui::theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::SynthLabApp::new()))
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            let mut app = app::SynthLabApp::new();
+            #[cfg(target_os = "macos")]
+            app.attach_window(cc);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("could not open the window: {e}"))

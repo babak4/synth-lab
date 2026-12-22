@@ -16,6 +16,11 @@
 //! closes the drawer before the keyboard player sees it, so closing help does not also silence the
 //! synth. Opening an entry shows the tab its control is on. "Try this" demo notes go to the bus and
 //! the selected engine like any other note.
+//!
+//! Files (R8): the File menu and the project and preset menus share the native panels in
+//! `panels.rs` where there are any, and typed paths elsewhere.
+
+mod panels;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -41,6 +46,7 @@ use synth_ui::composer::transport::{self, TransportAction, TransportModel};
 use synth_ui::help::{self, DrawerModel, HelpAction};
 use synth_ui::keyboard::{self, KeyboardPlayer, KeyboardZoneAction, KeyboardZoneModel};
 use synth_ui::kit::{self, Slider};
+use synth_ui::panels::PanelPurpose;
 use synth_ui::presets::PresetMenu;
 use synth_ui::project_menu::{self, ProjectCommand, ProjectMenu};
 use synth_ui::shell::{self, AudioStatus, MenuCommand, ShellAction, ShellModel, ShellSlots};
@@ -50,9 +56,13 @@ use synth_ui::visualisers::{self, EnvKind, OutputInput};
 use crate::note_router::NoteRouter;
 use crate::settings::{self, Settings};
 use crate::track_engines::TrackEngines;
+use panels::{EditedMark, FileChooser, PanelAnswer};
 
 /// How often a hidden window is asked to run `logic` while something is going on.
 const HIDDEN_TICK: Duration = Duration::from_millis(100);
+/// How often frames are drawn while a file panel is on screen, so its answer is seen and the
+/// app behind it goes on.
+const PANEL_TICK: Duration = Duration::from_millis(16);
 
 pub struct SynthLabApp {
     data_dir: Option<PathBuf>,
@@ -67,6 +77,14 @@ pub struct SynthLabApp {
     persistence: Persistence,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
+    /// Shows native file panels; without one the menus take typed paths.
+    chooser: Option<Box<dyn FileChooser>>,
+    /// The file panel on screen: what it is for, and its answer to come.
+    panel: Option<(PanelPurpose, PanelAnswer)>,
+    /// The window's own "document edited" mark; without one the title has a dot.
+    edited_mark: Option<EditedMark>,
+    /// What `edited_mark` was last told.
+    edited: Option<bool>,
     help_content: HelpContent,
     help: HelpStore,
     try_this: TryThisStore,
@@ -137,6 +155,10 @@ impl SynthLabApp {
             project_menu: ProjectMenu::new(),
             persistence,
             title: String::new(),
+            chooser: None,
+            panel: None,
+            edited_mark: None,
+            edited: None,
             help_content: HelpContent::embedded(),
             help: HelpStore::new(),
             try_this: TryThisStore::new(),
@@ -161,6 +183,15 @@ impl SynthLabApp {
 
     fn apply(&mut self, ctx: &egui::Context, action: ShellAction) {
         match action {
+            // A file panel is modal: the File menu waits for its answer.
+            ShellAction::Menu(
+                MenuCommand::NewProject
+                | MenuCommand::OpenProject
+                | MenuCommand::SaveProject
+                | MenuCommand::SaveProjectAs
+                | MenuCommand::ImportPreset
+                | MenuCommand::ExportPreset,
+            ) if self.panel.is_some() => {}
             ShellAction::SelectTab(tab) | ShellAction::Menu(MenuCommand::ShowTab(tab)) => {
                 self.tabs.select(tab);
             }
@@ -269,15 +300,23 @@ impl SynthLabApp {
         self.project_menu.command(command, &mut self.editor.project, &mut self.project_file);
     }
 
-    /// Autosaves the project when its timer is due, and keeps the window title (with its edited
-    /// mark) in step.
+    /// Autosaves the project when its timer is due, and keeps the window title and the edited
+    /// mark in step.
     fn sync_project(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.persistence.update(&self.editor.project, now);
         if let Some(deadline) = self.persistence.next_deadline() {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
-        let title = project_menu::window_title(&self.editor.project, &self.project_file);
+        let unsaved = self.project_file.has_unsaved_changes(&self.editor.project);
+        if let Some(mark) = &mut self.edited_mark
+            && self.edited != Some(unsaved)
+        {
+            mark(unsaved);
+            self.edited = Some(unsaved);
+        }
+        let dot = self.edited_mark.is_none();
+        let title = project_menu::window_title(&self.editor.project, &self.project_file, dot);
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -474,8 +513,11 @@ impl SynthLabApp {
     }
 
     /// A hidden window only runs `logic` when a repaint is asked for: the song end and the demo
-    /// note of "Try this" need one.
+    /// note of "Try this" need one. A file panel on screen needs frames too.
     fn keep_ticking(&self, ctx: &egui::Context) {
+        if self.panel.is_some() {
+            ctx.request_repaint_after(PANEL_TICK);
+        }
         if self.transport.is_running() || self.try_this.sounding() {
             ctx.request_repaint_after(HIDDEN_TICK);
         }
@@ -574,6 +616,7 @@ impl SynthLabApp {
         if reset_clip {
             self.host.reset_clip();
         }
+        self.drive_panels(&ctx);
         if gesture {
             self.start_audio();
         }
@@ -707,6 +750,7 @@ impl SectionExtras for Plots<'_> {
 
 #[cfg(test)]
 mod tests {
+    //! The helpers are shared with the tests of `panels.rs`.
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use synth_audio::graph::AudioGraph;
@@ -714,7 +758,7 @@ mod tests {
 
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
+    pub(super) fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("synth-app-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
@@ -722,7 +766,7 @@ mod tests {
 
     /// No test may open an audio device: marking audio as on makes `start_audio` return at once.
     /// Tests that need sound rendered connect a graph to the host's controller instead.
-    fn harness(mut app: SynthLabApp) -> Harness<'static, SynthLabApp> {
+    pub(super) fn harness(mut app: SynthLabApp) -> Harness<'static, SynthLabApp> {
         app.app.set_audio(AudioState::On);
         Harness::builder()
             .with_size(shell::DEFAULT_WINDOW_SIZE)

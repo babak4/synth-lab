@@ -4,9 +4,10 @@
 //! [`synth_state::PresetStore`]; this module holds only what the menu is in the middle of (which
 //! dialog is open and the text being typed).
 //!
-//! There is no native file dialog yet (that waits for R8), so Export writes to a path the user
-//! types and also copies the JSON to the clipboard, and Import reads a typed path or a `.json`
-//! file dropped on the window ([`PresetMenu::handle_dropped_files`]).
+//! Where the app has native panels ([`PresetMenu::use_panels`]), Import and Export ask for one
+//! (see [`crate::panels`]); elsewhere they take a typed path. Export also copies the JSON to the
+//! clipboard, and a `.json` file dropped on the window imports either way
+//! ([`PresetMenu::handle_dropped_files`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use synth_state::preset_store::PRESET_NAME_MAX;
 use synth_state::{Message, MessageKind, PatchStore, PresetStore};
 
 use crate::kit::HelpButton;
+use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
 use crate::theme;
 
 /// The accessible name of the preset drop-down.
@@ -95,6 +97,8 @@ enum Action {
 pub struct PresetMenu {
     dialog: Option<Dialog>,
     focus_field: bool,
+    /// Where the app has native panels, Import and Export ask for one instead of showing `dialog`.
+    panels: PanelSlot,
     notice: Option<Notice>,
     /// "Preset {name}" labels for the help buttons, which need `'static` text; one per preset name
     /// ever shown, so the leak is bounded.
@@ -111,8 +115,27 @@ impl PresetMenu {
         self.dialog.is_some()
     }
 
-    /// Opens the Import dialog (File > Import preset…).
+    /// Has Import and Export ask for native panels, which the app shows.
+    pub fn use_panels(&mut self) {
+        self.panels.use_native();
+    }
+
+    /// The panel asked for since the last call.
+    pub fn take_panel_request(&mut self, presets: &PresetStore) -> Option<PanelRequest> {
+        self.prepare_export(presets);
+        self.panels.take()
+    }
+
+    /// Opens the Import dialog, or asks for its panel (File > Import preset…).
     pub fn open_import(&mut self) {
+        if self.panels.is_native() {
+            self.panels.ask(PanelRequest {
+                purpose: PanelPurpose::ImportPreset,
+                directory: documents_dir(),
+                file_name: None,
+            });
+            return;
+        }
         self.open(Dialog::Import { path: documents_dir().map_or_else(String::new, |d| path_text(&d) + "/") });
     }
 
@@ -260,14 +283,25 @@ impl PresetMenu {
         label
     }
 
-    /// Fills in the Export dialog's default path, or refuses when there is nothing to export.
+    /// Fills in the Export dialog's default path (or turns it into a panel request), or refuses
+    /// when there is nothing to export.
     fn prepare_export(&mut self, presets: &PresetStore) {
         let Some(Dialog::Export { path }) = &mut self.dialog else { return };
         if path.is_some() {
             return;
         }
         if let Some(p) = presets.current_id().and_then(|id| presets.find(id)) {
-            *path = Some(path_text(&default_export_path(&p.name)));
+            let default = default_export_path(&p.name);
+            if self.panels.is_native() {
+                self.panels.ask(PanelRequest {
+                    purpose: PanelPurpose::ExportPreset(p.id.clone()),
+                    directory: documents_dir(),
+                    file_name: default.file_name().map(|n| n.to_string_lossy().into_owned()),
+                });
+                self.dialog = None;
+            } else {
+                *path = Some(path_text(&default));
+            }
         } else {
             self.dialog = None;
             self.set_notice(presets, Message::error("Choose a preset to export first."));
@@ -380,21 +414,31 @@ impl PresetMenu {
                 // No change (the same name) closes too; a refused name keeps the dialog open.
                 presets.rename(&id, &name, patch) || presets.revision() == revision
             }
-            Dialog::Import { path: typed } => {
-                let location = expand_home(&typed);
-                if let Ok(text) = std::fs::read_to_string(&location) {
-                    self.import_text(&text, presets, patch);
-                    presets.message().is_none_or(|m| m.kind != MessageKind::Error)
-                } else {
-                    self.set_notice(presets, read_error(&location));
-                    false
-                }
+            Dialog::Import { path: typed } => self.import_file(&expand_home(&typed), presets, patch),
+            Dialog::Export { path: Some(typed) } => {
+                let id = presets.current_id().unwrap_or_default().to_owned();
+                self.export_file(ctx, presets, &id, &expand_home(&typed))
             }
-            Dialog::Export { path: Some(typed) } => self.export(ctx, presets, &expand_home(&typed)),
             Dialog::Export { path: None } => false,
         };
         if done {
             self.dialog = None;
+        }
+    }
+
+    /// Imports the preset file at `path`. True when it was imported.
+    pub fn import_file(
+        &mut self,
+        location: &Path,
+        presets: &mut PresetStore,
+        patch: &mut PatchStore,
+    ) -> bool {
+        if let Ok(text) = std::fs::read_to_string(location) {
+            self.import_text(&text, presets, patch);
+            presets.message().is_none_or(|m| m.kind != MessageKind::Error)
+        } else {
+            self.set_notice(presets, read_error(location));
+            false
         }
     }
 
@@ -403,12 +447,9 @@ impl PresetMenu {
         presets.import_json(text, patch);
     }
 
-    /// Writes the current preset to `path` and copies it to the clipboard. True when written.
-    fn export(&mut self, ctx: &Context, presets: &PresetStore, path: &Path) -> bool {
-        let Some((name, json)) = presets
-            .current_id()
-            .and_then(|id| Some((presets.find(id)?.name.clone(), presets.export_json(id)?)))
-        else {
+    /// Writes the preset `id` to `path` and copies it to the clipboard. True when written.
+    pub fn export_file(&mut self, ctx: &Context, presets: &PresetStore, id: &str, path: &Path) -> bool {
+        let Some((name, json)) = presets.find(id).map(|p| p.name.clone()).zip(presets.export_json(id)) else {
             self.set_notice(presets, Message::error("Choose a preset to export first."));
             return false;
         };

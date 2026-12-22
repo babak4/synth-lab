@@ -23,6 +23,10 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd.workspace = true
+winit.workspace = true
+
 [dev-dependencies]
 egui_kittest.workspace = true
 

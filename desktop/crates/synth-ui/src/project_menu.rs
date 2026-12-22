@@ -7,9 +7,10 @@
 //! knows whether it is saved. This module holds what the menu is in the middle of and the file the
 //! project was last opened from or saved to, which Save writes again.
 //!
-//! There are no native open and save panels yet (they wait for R8, like the preset dialogs), so
-//! Open and Save as take a typed path, and a `.synthlab.json` file dropped on the window opens.
-//! The title bar's edited mark is [`window_title`]; the file association comes with the bundle (R8.1).
+//! Where the app has native panels ([`ProjectMenu::use_panels`]), Open and Save as ask for one
+//! (see [`crate::panels`]); elsewhere they take a typed path. A `.synthlab.json` file dropped on
+//! the window opens either way. The title is [`window_title`]; the file association comes with the
+//! bundle (R8.1).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, RichText, TextEdit,
 use synth_state::project_file_store::PROJECT_NAME_MAX;
 use synth_state::{Message, MessageKind, Persistence, ProjectFileStore, ProjectStore, SaveStatus};
 
+use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
 use crate::presets::expand_home;
 use crate::theme;
 
@@ -69,6 +71,8 @@ pub struct ProjectMenu {
     name_draft: Option<String>,
     dialog: Option<Dialog>,
     focus_field: bool,
+    /// Where the app has native panels, Open and Save as ask for one instead of showing `dialog`.
+    panels: PanelSlot,
     /// The file the project was last opened from or saved to; Save writes it again.
     file: Option<PathBuf>,
     /// A message of the menu's own (a file that could not be read or written), shown until the
@@ -84,6 +88,16 @@ impl ProjectMenu {
     /// The file Save writes to, once the project was opened from or saved to one.
     pub fn file(&self) -> Option<&Path> {
         self.file.as_deref()
+    }
+
+    /// Has Open and Save as ask for native panels, which the app shows.
+    pub fn use_panels(&mut self) {
+        self.panels.use_native();
+    }
+
+    /// The panel asked for since the last call.
+    pub fn take_panel_request(&mut self) -> Option<PanelRequest> {
+        self.panels.take()
     }
 
     /// Whether the panel or a dialog is open.
@@ -114,26 +128,38 @@ impl ProjectMenu {
             ProjectCommand::Open => {
                 let dir =
                     self.file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(documents_dir);
-                self.open_dialog(Dialog::Open {
-                    path: dir.map_or_else(String::new, |d| path_text(&d) + "/"),
-                });
+                if self.panels.is_native() {
+                    self.panels.ask(PanelRequest {
+                        purpose: PanelPurpose::OpenProject,
+                        directory: dir,
+                        file_name: None,
+                    });
+                } else {
+                    self.open_dialog(Dialog::Open {
+                        path: dir.map_or_else(String::new, |d| path_text(&d) + "/"),
+                    });
+                }
             }
             ProjectCommand::Save => match self.file.clone() {
                 Some(path) => {
-                    self.save_to(&path, project, file);
+                    self.save_file(&path, project, file);
                 }
                 None => self.command(ProjectCommand::SaveAs, project, file),
             },
             ProjectCommand::SaveAs => {
                 let name = synth_core::project_file::project_file_name(&project.project().name);
-                let path = self
-                    .file
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .map(Path::to_path_buf)
-                    .or_else(documents_dir)
-                    .map_or_else(|| PathBuf::from(&name), |d| d.join(&name));
-                self.open_dialog(Dialog::SaveAs { path: path_text(&path) });
+                let dir =
+                    self.file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(documents_dir);
+                if self.panels.is_native() {
+                    self.panels.ask(PanelRequest {
+                        purpose: PanelPurpose::SaveProject,
+                        directory: dir,
+                        file_name: Some(name),
+                    });
+                } else {
+                    let path = dir.map_or_else(|| PathBuf::from(&name), |d| d.join(&name));
+                    self.open_dialog(Dialog::SaveAs { path: path_text(&path) });
+                }
             }
         }
     }
@@ -377,29 +403,40 @@ impl ProjectMenu {
     fn submit(&mut self, project: &mut ProjectStore, file: &mut ProjectFileStore) {
         let Some(dialog) = self.dialog.clone() else { return };
         let done = match dialog {
-            Dialog::Open { path } => {
-                let location = expand_home(&path);
-                if let Ok(text) = std::fs::read_to_string(&location) {
-                    self.notice = None;
-                    let opened = file.open_text(project, &text);
-                    if opened {
-                        self.file = Some(location);
-                    }
-                    opened
-                } else {
-                    self.set_notice(file, read_error(&location));
-                    false
-                }
-            }
-            Dialog::SaveAs { path } => self.save_to(&expand_home(&path), project, file),
+            Dialog::Open { path } => self.open_file(&expand_home(&path), project, file),
+            Dialog::SaveAs { path } => self.save_file(&expand_home(&path), project, file),
         };
         if done {
             self.dialog = None;
         }
     }
 
-    /// Writes the project to `path`. True when written; the project then counts as saved.
-    fn save_to(&mut self, path: &Path, project: &ProjectStore, file: &mut ProjectFileStore) -> bool {
+    /// Opens the project file at `path`. A file that cannot be read or is not a project changes
+    /// nothing, and the Project panel opens to say why.
+    pub fn open_file(
+        &mut self,
+        path: &Path,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+    ) -> bool {
+        let opened = if let Ok(text) = std::fs::read_to_string(path) {
+            self.notice = None;
+            file.open_text(project, &text)
+        } else {
+            self.set_notice(file, read_error(path));
+            false
+        };
+        if opened {
+            self.file = Some(path.to_path_buf());
+        } else {
+            self.panel_open = true;
+        }
+        opened
+    }
+
+    /// Writes the project to `path`. True when written; the project then counts as saved. When it
+    /// cannot be written, the Project panel opens to say why.
+    pub fn save_file(&mut self, path: &Path, project: &ProjectStore, file: &mut ProjectFileStore) -> bool {
         let saved_at = iso_timestamp(SystemTime::now());
         let text = synth_core::project_file::serialise_project(project.project(), &saved_at);
         match std::fs::write(path, &text) {
@@ -412,6 +449,7 @@ impl ProjectMenu {
             }
             Err(e) => {
                 self.set_notice(file, Message::error(format!("Could not write {} ({e}).", path.display())));
+                self.panel_open = true;
                 false
             }
         }
@@ -429,11 +467,11 @@ impl ProjectMenu {
     }
 }
 
-/// The window title: the project name, with a leading dot while there are changes not saved to a
-/// file (the document-edited mark).
-pub fn window_title(project: &ProjectStore, file: &ProjectFileStore) -> String {
+/// The window title: the project name. With `dot`, for windows that have no "document edited"
+/// mark of their own, a leading dot shows changes not saved to a file.
+pub fn window_title(project: &ProjectStore, file: &ProjectFileStore, dot: bool) -> String {
     let name = &project.project().name;
-    if file.has_unsaved_changes(project) {
+    if dot && file.has_unsaved_changes(project) {
         format!("\u{2022} {name} \u{2013} Synth Lab")
     } else {
         format!("{name} \u{2013} Synth Lab")
@@ -523,9 +561,10 @@ mod tests {
     fn the_title_marks_unsaved_changes() {
         let mut project = ProjectStore::new(Project::default());
         let file = ProjectFileStore::new(&project);
-        assert!(!window_title(&project, &file).starts_with('\u{2022}'));
+        assert!(!window_title(&project, &file, true).starts_with('\u{2022}'));
         project.set_tempo(90.0);
-        assert!(window_title(&project, &file).starts_with('\u{2022}'));
+        assert!(window_title(&project, &file, true).starts_with('\u{2022}'));
+        assert!(!window_title(&project, &file, false).starts_with('\u{2022}'));
     }
 
     #[test]
