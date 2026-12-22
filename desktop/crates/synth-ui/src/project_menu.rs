@@ -7,12 +7,13 @@
 //! knows whether it is saved. This module holds what the menu is in the middle of and the file the
 //! project was last opened from or saved to, which Save writes again.
 //!
-//! A file the system asks for (Finder, the command line) comes through
-//! [`ProjectMenu::open_requested`], which asks first when there are changes not saved to a file.
+//! Every file the user asks to open (File > Open, the panel's Open button, a drop on the window,
+//! Finder, the command line) goes through [`ProjectMenu::open_requested`], which asks first when
+//! there are changes not saved to a file.
 //!
 //! Where the app has native panels ([`ProjectMenu::use_panels`]), Open and Save as ask for one
 //! (see [`crate::panels`]); elsewhere they take a typed path. A `.synthlab.json` file dropped on
-//! the window opens either way. The title is [`window_title`]; the file association comes with the
+//! the window needs neither. The title is [`window_title`]; the file association comes with the
 //! bundle (R8.1).
 
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ pub const AUTOSAVE_STATUS_LABEL: &str = "Autosave status";
 pub const OPEN_FIELD_LABEL: &str = "Open a project file";
 /// The accessible name of the path field in Save as.
 pub const SAVE_FIELD_LABEL: &str = "Save project to file";
-/// The accessible name of the button that lets a requested file replace unsaved changes.
+/// The accessible name of the button that lets a file replace unsaved changes.
 pub const DISCARD_AND_OPEN_LABEL: &str = "Discard and open";
 
 const FIELD_WIDTH: f32 = 320.0;
@@ -55,7 +56,7 @@ pub enum ProjectCommand {
     SaveAs,
 }
 
-/// What became of a file the system asked for.
+/// What became of a file asked to be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requested {
     Opened,
@@ -221,7 +222,8 @@ impl ProjectMenu {
         }
     }
 
-    /// Opens any `.synthlab.json` file dropped on the window this frame. Call it once per frame.
+    /// Opens any `.synthlab.json` file dropped on the window this frame, as
+    /// [`ProjectMenu::open_requested`] does. Call it once per frame.
     pub fn handle_dropped_files(
         &mut self,
         ctx: &Context,
@@ -235,13 +237,13 @@ impl ProjectMenu {
             if !name.ends_with(".synthlab.json") {
                 continue;
             }
-            let text = f.bytes().ok().and_then(|b| String::from_utf8(b).ok());
-            self.open_read(location, text, project, file);
+            self.open_requested(location, project, file);
         }
     }
 
-    /// Opens a file the system asked for, not one chosen in the app. With changes not saved to a
-    /// file, the Project panel asks first, as New project does.
+    /// Opens the project file at `path`; every way of opening one comes here. With changes not
+    /// saved to a file, the Project panel asks first, as New project does: only the question's
+    /// button then opens it, and a later file takes its place.
     pub fn open_requested(
         &mut self,
         path: &Path,
@@ -249,6 +251,10 @@ impl ProjectMenu {
         file: &mut ProjectFileStore,
     ) -> Requested {
         if file.has_unsaved_changes(project) {
+            // The question takes the typed-path dialog's place. Save as stays: saving answers it.
+            if matches!(self.dialog, Some(Dialog::Open { .. })) {
+                self.dialog = None;
+            }
             self.panel_open = true;
             self.question = Some(Question::Open(path.to_path_buf()));
             return Requested::Asked;
@@ -460,7 +466,7 @@ impl ProjectMenu {
     fn submit(&mut self, project: &mut ProjectStore, file: &mut ProjectFileStore) {
         let Some(dialog) = self.dialog.clone() else { return };
         let done = match dialog {
-            Dialog::Open { path } => self.open_file(&expand_home(&path), project, file),
+            Dialog::Open { path } => self.open_typed(&expand_home(&path), project, file),
             Dialog::SaveAs { path } => self.save_file(&expand_home(&path), project, file),
         };
         if done {
@@ -468,27 +474,21 @@ impl ProjectMenu {
         }
     }
 
-    /// Opens the project file at `path`. A file that cannot be read or is not a project changes
-    /// nothing, and the Project panel opens to say why.
-    pub fn open_file(
-        &mut self,
-        path: &Path,
-        project: &mut ProjectStore,
-        file: &mut ProjectFileStore,
-    ) -> bool {
-        self.open_read(path, std::fs::read_to_string(path).ok(), project, file)
+    /// Opens the path typed in Open. True when the dialog is done with. A path that names no file
+    /// has nothing to ask about: the panel says so and the dialog keeps the text to correct.
+    fn open_typed(&mut self, path: &Path, project: &mut ProjectStore, file: &mut ProjectFileStore) -> bool {
+        if !path.is_file() {
+            self.set_notice(file, read_error(path));
+            self.panel_open = true;
+            return false;
+        }
+        self.open_requested(path, project, file) != Requested::Failed
     }
 
-    /// Opens the text read from `path`, `None` when it could not be read; see
-    /// [`ProjectMenu::open_file`].
-    fn open_read(
-        &mut self,
-        path: &Path,
-        text: Option<String>,
-        project: &mut ProjectStore,
-        file: &mut ProjectFileStore,
-    ) -> bool {
-        let opened = if let Some(text) = text {
+    /// Opens the project file at `path` whatever is unsaved. A file that cannot be read or is not
+    /// a project changes nothing, and the Project panel opens to say why.
+    fn open_file(&mut self, path: &Path, project: &mut ProjectStore, file: &mut ProjectFileStore) -> bool {
+        let opened = if let Ok(text) = std::fs::read_to_string(path) {
             self.notice = None;
             file.open_text(project, &text)
         } else {
@@ -690,6 +690,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn question_shown(h: &Harness<'static, State>, name: &str) -> bool {
+        h.query_all_by_label_contains(&format!("open {name}?")).next().is_some()
+    }
+
+    /// Work at tempo 99 that is not in the file last saved to, `current.synthlab.json`.
+    fn unsaved_work(dir: &Path) -> (Harness<'static, State>, PathBuf) {
+        let mut h = harness(dir);
+        let current = dir.join("current.synthlab.json");
+        let s = h.state_mut();
+        assert!(s.menu.save_file(&current, &s.project, &mut s.file));
+        s.project.set_tempo(99.0);
+        h.run_steps(2);
+        (h, current)
+    }
+
+    /// Nothing was opened: the work, where Save writes it, and the history it belongs to remain.
+    fn assert_kept(h: &Harness<'static, State>, current: &Path, generation: u64) {
+        let s = h.state();
+        assert_eq!(s.project.project().tempo, 99.0);
+        assert_eq!(s.menu.file(), Some(current));
+        assert_eq!(s.project.load_generation(), generation);
+        assert!(s.file.has_unsaved_changes(&s.project));
+    }
+
+    #[test]
+    fn a_dropped_file_asks_before_discarding_unsaved_changes() {
+        let dir = temp_dir("drop-unsaved");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        drop_on(&mut h, path.clone());
+        assert_kept(&h, &current, generation);
+        assert!(question_shown(&h, "song.synthlab.json"));
+
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert_kept(&h, &current, generation);
+        assert!(!h.state().menu.is_asking());
+
+        drop_on(&mut h, path.clone());
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(!h.state().menu.is_asking());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropping_again_never_confirms_and_a_later_file_replaces_the_pending_one() {
+        let dir = temp_dir("drop-again");
+        let first = project_at(&dir, "first.synthlab.json", 72.0);
+        let second = project_at(&dir, "second.synthlab.json", 64.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        drop_on(&mut h, first.clone());
+        drop_on(&mut h, first);
+        assert_kept(&h, &current, generation);
+        drop_on(&mut h, second.clone());
+        assert_kept(&h, &current, generation);
+        assert!(question_shown(&h, "second.synthlab.json"));
+        assert!(!question_shown(&h, "first.synthlab.json"));
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 64.0);
+        assert_eq!(h.state().menu.file(), Some(second.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_successful_save_withdraws_the_question_about_a_dropped_file() {
+        let dir = temp_dir("drop-then-save");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        drop_on(&mut h, path);
+        let s = h.state_mut();
+        s.menu.command(ProjectCommand::Save, &mut s.project, &mut s.file);
+        h.run_steps(2);
+        assert!(!h.state().menu.is_asking());
+        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
+        assert_eq!(h.state().project.project().tempo, 99.0);
+        assert_eq!(h.state().menu.file(), Some(current.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs File > Open without native panels, types `path` and presses Open.
+    fn open_typed(h: &mut Harness<'static, State>, path: &Path) {
+        let s = h.state_mut();
+        s.menu.command(ProjectCommand::Open, &mut s.project, &mut s.file);
+        s.menu.dialog = Some(Dialog::Open { path: path_text(path) });
+        h.run_steps(2);
+        h.get_by_label("Open").click();
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn a_typed_path_asks_before_discarding_unsaved_changes() {
+        let dir = temp_dir("typed-unsaved");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        open_typed(&mut h, &path);
+        assert_kept(&h, &current, generation);
+        assert!(h.state().menu.dialog.is_none(), "the question takes its place");
+        assert!(question_shown(&h, "song.synthlab.json"));
+
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert_kept(&h, &current, generation);
+        assert!(!h.state().menu.is_asking());
+
+        open_typed(&mut h, &path);
+        open_typed(&mut h, &path);
+        assert_kept(&h, &current, generation);
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_typed_path_opens_at_once_when_nothing_is_unsaved() {
+        let dir = temp_dir("typed-clean");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let mut h = harness(&dir);
+        open_typed(&mut h, &path);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(!h.state().menu.is_open());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// There is nothing to discard anything for, and the text stays to be corrected.
+    #[test]
+    fn a_typed_path_that_names_no_file_asks_nothing_and_keeps_the_dialog() {
+        let dir = temp_dir("typed-missing");
+        let (mut h, current) = unsaved_work(&dir);
+        let generation = h.state().project.load_generation();
+        for path in [dir.join("gone.synthlab.json"), dir.clone()] {
+            open_typed(&mut h, &path);
+            assert_kept(&h, &current, generation);
+            assert!(!h.state().menu.is_asking(), "{}", path.display());
+            assert!(h.state().menu.dialog.is_some());
+            assert!(h.query_all_by_label_contains("Could not read").next().is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_dropped_unreadable_project_file_opens_the_panel_to_say_why() {
         let dir = temp_dir("drop-bad");
@@ -699,8 +848,16 @@ mod tests {
             [(bad, "Could not open this file"), (dir.join("gone.synthlab.json"), "Could not read")]
         {
             let mut h = harness(&dir);
+            drop_on(&mut h, path.clone());
+            assert_eq!(h.state().menu.file(), None);
+            assert!(h.query_all_by_label_contains(says).next().is_some(), "{says}");
+
+            // With unsaved changes the question comes first; the file is only read on its answer.
+            let mut h = harness(&dir);
             h.state_mut().project.set_tempo(99.0);
             drop_on(&mut h, path);
+            h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+            h.run_steps(2);
             assert_eq!(h.state().project.project().tempo, 99.0);
             assert_eq!(h.state().menu.file(), None);
             assert!(h.query_all_by_label_contains(says).next().is_some(), "{says}");
@@ -788,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_another_file_withdraws_the_question_about_a_requested_one() {
+    fn a_dropped_file_replaces_the_question_about_a_requested_one() {
         let dir = temp_dir("request-then-drop");
         let asked = project_at(&dir, "asked.synthlab.json", 72.0);
         let dropped = project_at(&dir, "dropped.synthlab.json", 64.0);
@@ -796,8 +953,10 @@ mod tests {
         h.state_mut().project.set_tempo(99.0);
         request(&mut h, &asked);
         drop_on(&mut h, dropped);
+        assert_eq!(h.state().project.project().tempo, 99.0);
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(2);
         assert_eq!(h.state().project.project().tempo, 64.0);
-        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -990,17 +1149,18 @@ mod tests {
         let mut h = harness(&dir);
         let bad = dir.join("bad.synthlab.json");
         std::fs::write(&bad, "{ not json").unwrap();
-        {
-            let s = h.state_mut();
-            s.project.set_tempo(99.0);
-            s.menu.panel_open = true;
-            s.menu.dialog = Some(Dialog::Open { path: path_text(&bad) });
-        }
-        h.run_steps(2);
-        h.get_by_label("Open").click();
+        open_typed(&mut h, &bad);
+        assert!(h.state().menu.dialog.is_some());
+        assert_eq!(h.state().file.message().map(|m| m.kind), Some(MessageKind::Error));
+
+        // With unsaved changes the question comes first, and its answer only says why.
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(99.0);
+        open_typed(&mut h, &bad);
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
         h.run_steps(2);
         assert_eq!(h.state().project.project().tempo, 99.0);
-        assert!(h.state().menu.dialog.is_some());
+        assert_eq!(h.state().menu.file(), None);
         assert_eq!(h.state().file.message().map(|m| m.kind), Some(MessageKind::Error));
         let _ = std::fs::remove_dir_all(&dir);
     }

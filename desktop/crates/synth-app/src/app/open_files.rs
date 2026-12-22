@@ -1,7 +1,7 @@
 //! Project files the system asks for (plan R8): from Finder (a double click, "Open With", a drop
 //! on the Dock icon) and paths on the command line. On macOS the former arrive as Apple events,
-//! which `synth-macos` collects. They open as a file chosen in Open does, except that changes not
-//! saved to a file are asked about first (`ProjectMenu::open_requested`).
+//! which `synth-macos` collects. They open as a file chosen in Open or dropped on the window does:
+//! changes not saved to a file are asked about first (`ProjectMenu::open_requested`).
 
 use std::path::PathBuf;
 
@@ -63,8 +63,10 @@ mod tests {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Instant;
 
+    use eframe::egui;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use synth_core::contracts::Project;
@@ -245,6 +247,40 @@ mod tests {
         h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
         h.run_steps(3);
         assert_eq!(tempo(&h), 72.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn a_file_dropped_on_the_window_asks_before_discarding_changes() {
+        let dir = temp_dir("app-open-drop");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(99.0);
+        h.input_mut().dropped_files.push(Arc::new(Dropped(path.clone())));
+        h.run_steps(3);
+        assert_eq!(tempo(&h), 99.0);
+        assert!(unsaved(&h));
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(3);
+        assert_eq!(tempo(&h), 72.0);
+        assert_eq!(h.state().project_menu.file(), Some(path.as_path()));
+        // The preset bar leaves project files alone.
+        assert_eq!(h.state().presets.user().len(), 0);
+        assert!(h.query_all_by_label_contains("preset files can be imported").next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

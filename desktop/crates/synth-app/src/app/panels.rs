@@ -104,7 +104,7 @@ impl SynthLabApp {
     fn panel_chose(&mut self, ctx: &egui::Context, purpose: &PanelPurpose, path: &Path) {
         match purpose {
             PanelPurpose::OpenProject => {
-                self.project_menu.open_file(path, &mut self.editor.project, &mut self.project_file);
+                self.project_menu.open_requested(path, &mut self.editor.project, &mut self.project_file);
             }
             PanelPurpose::SaveProject => self.save_chosen(ctx, path),
             PanelPurpose::ImportPreset => {
@@ -196,7 +196,9 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use synth_core::contracts::Project;
+    use synth_core::params::{ParamId, ParamValue};
     use synth_core::project_file::{parse_project_file, serialise_project};
+    use synth_ui::project_menu::DISCARD_AND_OPEN_LABEL;
     use synth_ui::shell::{MenuCommand, ShellAction};
 
     use super::*;
@@ -446,8 +448,92 @@ mod tests {
         f.set_tempo(99.0);
         f.menu(MenuCommand::OpenProject);
         f.answer(Some(&bad));
+        f.h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        f.h.run_steps(3);
         assert_eq!(f.tempo(), 99.0);
         assert!(f.h.query_all_by_label_contains("Could not open this file").next().is_some());
+    }
+
+    /// Cmd+O, as the keyboard sends it where there is no native menu.
+    fn cmd_o(f: &mut Fixture) {
+        f.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+        f.h.run_steps(2);
+    }
+
+    fn asking_about(f: &Fixture, name: &str) -> bool {
+        f.h.query_all_by_label_contains(&format!("open {name}?")).next().is_some()
+    }
+
+    /// Tempo 99 and a turned cutoff, neither in a file.
+    fn make_changes(f: &mut Fixture) {
+        f.set_tempo(99.0);
+        let app = f.h.state_mut();
+        app.editor.patch.set_param(ParamId::FilterCutoff, ParamValue::Number(500.0)).unwrap();
+        f.h.run_steps(2);
+    }
+
+    fn assert_kept(f: &Fixture) {
+        assert_eq!(f.tempo(), 99.0);
+        assert!(f.unsaved());
+        assert_eq!(f.h.state().project_menu.file(), None);
+        assert!(f.h.state().editor.history.can_undo());
+    }
+
+    #[test]
+    fn cmd_o_asks_after_a_file_is_chosen_and_only_the_answer_opens_it() {
+        let mut f = Fixture::new("panel-open-unsaved");
+        let first = f.project_file("first.synthlab.json", 72.0);
+        let second = f.project_file("second.synthlab.json", 61.0);
+        make_changes(&mut f);
+        cmd_o(&mut f);
+        assert_eq!(f.last().purpose, PanelPurpose::OpenProject);
+        assert!(!f.h.state().project_menu.is_asking(), "asked only once a file is chosen");
+        f.answer(Some(&first));
+        assert_kept(&f);
+        assert!(asking_about(&f, "first.synthlab.json"));
+
+        // Cmd+O again, cancelled or with the same file, confirms nothing.
+        cmd_o(&mut f);
+        assert_kept(&f);
+        f.answer(None);
+        assert_kept(&f);
+        assert!(asking_about(&f, "first.synthlab.json"));
+        cmd_o(&mut f);
+        f.answer(Some(&first));
+        assert_kept(&f);
+
+        cmd_o(&mut f);
+        f.answer(Some(&second));
+        assert_kept(&f);
+        assert!(asking_about(&f, "second.synthlab.json"));
+        assert!(!asking_about(&f, "first.synthlab.json"));
+
+        f.h.get_by_label("Cancel").click();
+        f.h.run_steps(2);
+        assert_kept(&f);
+        assert!(!f.h.state().project_menu.is_asking());
+
+        cmd_o(&mut f);
+        f.answer(Some(&second));
+        f.h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        f.h.run_steps(3);
+        assert_eq!(f.tempo(), 61.0);
+        assert_eq!(f.h.state().project_menu.file(), Some(second.as_path()));
+        assert!(!f.unsaved());
+    }
+
+    #[test]
+    fn the_project_panels_open_button_asks_too() {
+        let mut f = Fixture::new("panel-button-unsaved");
+        let path = f.project_file("song.synthlab.json", 72.0);
+        make_changes(&mut f);
+        f.h.get_by_label(synth_ui::project_menu::PROJECT_BUTTON_LABEL).click();
+        f.h.run_steps(3);
+        f.h.get_by_label("Open file\u{2026}").click();
+        f.h.run_steps(2);
+        f.answer(Some(&path));
+        assert_kept(&f);
+        assert!(asking_about(&f, "song.synthlab.json"));
     }
 
     #[test]

@@ -138,6 +138,8 @@ Set `SYNTH_LAB_DATA_DIR` to use another folder, for example to try the app witho
 
 To open a project from Finder, use **Open With > Synth Lab** or drop the file on the Dock icon. A double click opens it only if you have made Synth Lab the default for all `.json` files, because macOS goes by the last extension.
 
+However you open a project (Finder, **File > Open** or a drop on the window), the desktop app asks first if the current one has changes not saved to a file. The web app does not ask on Open or drop.
+
 ## Technology
 
 TypeScript (strict), React 19, Zustand, Vite, and the Web Audio API. Audio code is kept separate from the UI and talks to it through a small engine interface. The delay and pulse oscillator are AudioWorklets. Tests use Vitest (including real audio rendering in Chromium through `OfflineAudioContext`) and Playwright. Help content is Markdown with YAML front-matter, validated at build time.

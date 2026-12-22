@@ -433,7 +433,7 @@ fn the_project_panel_and_dialogs() {
     h.state_mut().editor.project.set_tempo(97.0);
     press(&mut h, "New project");
     audit("discard question", (Role::Button, "Start new project"), &mut h, &mut problems);
-    // The question about a file opened from Finder.
+    // The question about opening a file.
     let path = dir.join("song.synthlab.json");
     let project = synth_core::contracts::Project::default();
     std::fs::write(&path, synth_core::project_file::serialise_project(&project, "2026-05-05T10:00:00.000Z"))
@@ -731,8 +731,9 @@ fn status_text_is_in_polite_live_regions() {
     let bad = dir.join("bad.synthlab.json");
     std::fs::write(&bad, "{ not json").unwrap();
     let app = h.state_mut();
-    app.project_menu.open_file(&bad, &mut app.editor.project, &mut app.project_file);
+    app.project_menu.open_requested(&bad, &mut app.editor.project, &mut app.project_file);
     h.run_steps(3);
+    press(&mut h, synth_ui::project_menu::DISCARD_AND_OPEN_LABEL);
     assert_announced(&h, "Could not open this file");
     press(&mut h, "Close");
 
