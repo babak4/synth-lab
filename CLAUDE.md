@@ -64,11 +64,11 @@ Synth Lab is a browser subtractive synth with a keyboard player, and a planned m
 
 ## Conventions that aren't obvious from the code
 
-- Time is audio-clock seconds in the engine and events; ticks (PPQ 960) are for the sequencer and project model, which are not built yet.
+- Time is audio-clock seconds in the engine and events; ticks (PPQ 960) are for the sequencer and project model.
 - Values are stored in registry units (Hz, seconds, fractions for `%`, dB for master). Never divide `%` values by 100 in the engine.
 - Keyboard player and help both claim `?`/Esc/arrow keys; check their guards (`isTypingTarget`, `[data-arrow-owner]`, `isHelpKey`) before adding global key handling.
 - Canvas visualisers all subscribe to one `requestAnimationFrame` loop in `ui/visualisers/raf-loop.ts`; do not add a loop per canvas.
-- Phase status and remaining work are tracked in `synth-lab-implementation-plan.md`. Phase 5 (sequencer, piano roll, undo, recording, persistence) and T6 are not implemented.
+- Phase status and remaining work are tracked in `synth-lab-implementation-plan.md`. Of Phase 5, the sequencer, piano roll, undo and persistence are implemented; recording (T5.5) and the velocity lane (T5.3c) are not, nor is T6.
 - Work is on `main` and pushed to `origin` (github.com/babak4/synth-lab). `README.md` holds the user-facing overview and roadmap; keep it in step when a phase completes.
 
 ## Desktop app (Rust, `desktop/`)

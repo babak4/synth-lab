@@ -77,7 +77,7 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 A native macOS version, written in Rust, lives in `desktop/` and follows `docs/rust-desktop-port-plan.md`, whose "As built" notes record what each phase did. Phases R0 to R8 are built. It has not been released: signing with a Developer ID and notarisation have never been run, and several checks still need a person ("As built (R8)" in the plan lists them).
 
-It covers what the web app does, with a macOS menu bar, open and save panels, and project files that can be opened from Finder. It is built for macOS 11 or later (not yet tried on 11, or on an Intel Mac).
+It covers what the web app does, apart from a few gaps listed in the plan, with a macOS menu bar, open and save panels, and project files that can be opened from Finder. It is built for macOS 11 or later (not yet tried on 11, or on an Intel Mac).
 
 #### Build and run
 
