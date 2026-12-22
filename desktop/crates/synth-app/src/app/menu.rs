@@ -124,7 +124,7 @@ pub fn enabled(command: MenuCommand, context: MenuContext) -> bool {
     match command {
         MenuCommand::Undo => context.text_field || context.can_undo,
         MenuCommand::Redo => context.text_field || context.can_redo,
-        _ => true,
+        _ => shell::available(command),
     }
 }
 
@@ -201,6 +201,25 @@ impl SynthLabApp {
             let focused = ctx.memory(egui::Memory::focused);
             self.apply(ctx, ShellAction::Menu(command));
             self.return_help_focus(ctx, help_was_open, focused);
+            if self.shows_something(command) {
+                // Nothing is drawn while minimised, so it could be neither seen nor answered.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Whether `command`, just applied, has something for the user to see and answer.
+    fn shows_something(&self, command: MenuCommand) -> bool {
+        match command {
+            MenuCommand::OpenProject
+            | MenuCommand::SaveProjectAs
+            | MenuCommand::ImportPreset
+            | MenuCommand::ExportPreset => true,
+            MenuCommand::NewProject => self.project_menu.is_asking(),
+            // Without a file it is Save as; a failed write opens the Project panel to say why.
+            MenuCommand::SaveProject => self.project_menu.file().is_none() || self.project_menu.is_open(),
+            _ => false,
         }
     }
 
@@ -326,6 +345,23 @@ mod tests {
 
         fn cutoff(&self) -> f64 {
             self.h.state().editor.patch.patch().params.filter_cutoff
+        }
+
+        /// Chooses the items and runs one pass as for a minimised window: `logic` only, no
+        /// frame. Returns the window commands it sent.
+        fn click_minimised(&mut self, commands: &[MenuCommand]) -> Vec<egui::ViewportCommand> {
+            for &command in commands {
+                self.bar.borrow_mut().clicked.push(MenuItemKind::Command(command).id().to_owned());
+            }
+            let ctx = self.h.ctx.clone();
+            let mut input = egui::RawInput { focused: false, ..egui::RawInput::default() };
+            let viewport = input.viewports.entry(input.viewport_id).or_default();
+            viewport.minimized = Some(true);
+            eframe::App::raw_input_hook(self.h.state_mut(), &ctx, &mut input);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output =
+                ctx.run_logic(&input, |ctx| eframe::App::logic(self.h.state_mut(), ctx, &mut frame));
+            output.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
         }
 
         /// An undoable edit: the filter cutoff at 500 Hz.
@@ -502,16 +538,70 @@ mod tests {
     #[test]
     fn a_command_chosen_while_the_window_is_minimised_is_applied() {
         let mut f = Fixture::new("menu-hidden");
-        let id = MenuItemKind::Command(MenuCommand::ShowTab(TabId::Shape)).id();
-        f.bar.borrow_mut().clicked.push(id.to_owned());
-        let ctx = f.h.ctx.clone();
-        let mut input = egui::RawInput { focused: false, ..egui::RawInput::default() };
-        let viewport = input.viewports.entry(input.viewport_id).or_default();
-        viewport.minimized = Some(true);
-        eframe::App::raw_input_hook(f.h.state_mut(), &ctx, &mut input);
-        let mut frame = eframe::Frame::_new_kittest();
-        let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(f.h.state_mut(), ctx, &mut frame));
+        f.click_minimised(&[MenuCommand::ShowTab(TabId::Shape)]);
         assert_eq!(f.h.state().tabs.tab(), TabId::Shape);
         assert_eq!(f.shown().tab, TabId::Shape);
+    }
+
+    #[test]
+    fn two_new_commands_with_no_frame_between_discard_nothing() {
+        let mut f = Fixture::new("menu-new-twice");
+        f.turn_cutoff();
+        f.click_minimised(&[MenuCommand::NewProject, MenuCommand::NewProject]);
+        f.click_minimised(&[MenuCommand::NewProject]);
+        assert_eq!(f.cutoff(), 500.0);
+        f.h.run_steps(2);
+        f.h.get_by_label("Start new project");
+    }
+
+    #[test]
+    fn a_command_that_shows_something_restores_a_minimised_window() {
+        let restore = egui::ViewportCommand::Minimized(false);
+        for command in [
+            MenuCommand::OpenProject,
+            MenuCommand::SaveProject, // no file yet, so it is Save as
+            MenuCommand::SaveProjectAs,
+            MenuCommand::ImportPreset,
+            MenuCommand::ExportPreset,
+        ] {
+            let mut f = Fixture::new("menu-restore");
+            let sent = f.click_minimised(&[command]);
+            assert!(sent.contains(&restore), "{command:?}: {sent:?}");
+        }
+        let mut f = Fixture::new("menu-restore-new");
+        // Nothing to lose: New starts at once, with nothing to answer.
+        let sent = f.click_minimised(&[MenuCommand::NewProject]);
+        assert!(!sent.contains(&restore), "{sent:?}");
+        f.turn_cutoff();
+        let sent = f.click_minimised(&[MenuCommand::NewProject]);
+        assert!(sent.contains(&restore), "{sent:?}");
+        let sent = f.click_minimised(&[MenuCommand::ShowTab(TabId::Shape)]);
+        assert!(!sent.contains(&restore), "{sent:?}");
+    }
+
+    #[test]
+    fn saving_to_the_known_file_leaves_the_window_minimised_unless_it_fails() {
+        let restore = egui::ViewportCommand::Minimized(false);
+        let mut f = Fixture::new("menu-save-hidden");
+        std::fs::create_dir_all(&f.dir).unwrap();
+        let path = f.dir.join("song.synthlab.json");
+        let app = f.h.state_mut();
+        assert!(app.project_menu.save_file(&path, &app.editor.project, &mut app.project_file));
+        f.turn_cutoff();
+        let sent = f.click_minimised(&[MenuCommand::SaveProject]);
+        assert!(!sent.contains(&restore), "{sent:?}");
+        // A folder where the file was: the panel says it could not be written.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        f.turn_cutoff();
+        let sent = f.click_minimised(&[MenuCommand::SaveProject]);
+        assert!(sent.contains(&restore), "{sent:?}");
+    }
+
+    #[test]
+    fn settings_has_nothing_to_show_so_it_cannot_be_chosen() {
+        let none = MenuContext::default();
+        assert!(!enabled(MenuCommand::Settings, none));
+        assert_eq!(route(MenuItemKind::Command(MenuCommand::Settings), none), Route::Nothing);
     }
 }

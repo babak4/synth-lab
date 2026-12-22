@@ -399,11 +399,17 @@ fn shortcut_actions(ctx: &Context, model: ShellModel) -> Vec<ShellAction> {
     actions
 }
 
+/// Whether the command has anything to do yet. There is no settings window (plan R8), so
+/// Settings is shown greyed out, here and in the native menu.
+pub fn available(command: MenuCommand) -> bool {
+    command != MenuCommand::Settings
+}
+
 fn enabled(command: MenuCommand, model: ShellModel) -> bool {
     match command {
         MenuCommand::Undo => model.can_undo,
         MenuCommand::Redo => model.can_redo,
-        _ => true,
+        _ => available(command),
     }
 }
 

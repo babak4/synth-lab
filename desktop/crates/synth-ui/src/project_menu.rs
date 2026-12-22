@@ -20,7 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, RichText, TextEdit, Ui, Window, vec2};
 use synth_state::project_file_store::PROJECT_NAME_MAX;
-use synth_state::{Message, MessageKind, Persistence, ProjectFileStore, ProjectStore, SaveStatus};
+use synth_state::{
+    Message, MessageKind, Persistence, ProjectFileStore, ProjectStore, SaveStatus, write_atomic,
+};
 
 use crate::kit;
 use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
@@ -133,6 +135,11 @@ impl ProjectMenu {
         self.panel_open || self.dialog.is_some()
     }
 
+    /// Whether it is waiting for an answer before discarding unsaved changes.
+    pub fn is_asking(&self) -> bool {
+        self.question.is_some()
+    }
+
     /// Runs a File menu item. New asks first when there are unsaved changes; Save without a file
     /// opens Save as.
     pub fn command(
@@ -142,15 +149,13 @@ impl ProjectMenu {
         file: &mut ProjectFileStore,
     ) {
         match command {
+            // Only the question's own button discards: a second New asks again.
             ProjectCommand::New => {
-                if file.has_unsaved_changes(project) && self.question != Some(Question::New) {
+                if file.has_unsaved_changes(project) {
                     self.panel_open = true;
                     self.question = Some(Question::New);
                 } else {
-                    self.question = None;
-                    self.file = None;
-                    self.notice = None;
-                    file.new_project(project);
+                    self.start_new(project, file);
                 }
             }
             ProjectCommand::Open => {
@@ -190,6 +195,13 @@ impl ProjectMenu {
                 }
             }
         }
+    }
+
+    fn start_new(&mut self, project: &mut ProjectStore, file: &mut ProjectFileStore) {
+        self.question = None;
+        self.file = None;
+        self.notice = None;
+        file.new_project(project);
     }
 
     /// Draws the button, the autosave status and the panel or dialog, and applies what the user did.
@@ -433,7 +445,7 @@ impl ProjectMenu {
                 self.name_draft = Some(name);
             }
             Action::Command(c) => self.command(c, project, file),
-            Action::ConfirmNew => self.command(ProjectCommand::New, project, file),
+            Action::ConfirmNew => self.start_new(project, file),
             Action::ConfirmOpen(path) => {
                 self.question = None;
                 self.open_file(&path, project, file);
@@ -492,13 +504,17 @@ impl ProjectMenu {
         opened
     }
 
-    /// Writes the project to `path`. True when written; the project then counts as saved. When it
-    /// cannot be written, the Project panel opens to say why.
+    /// Writes the project to `path`, whole or not at all. True when written; the project then
+    /// counts as saved, and there is nothing left to ask about. When it cannot be written, the
+    /// Project panel opens to say why.
     pub fn save_file(&mut self, path: &Path, project: &ProjectStore, file: &mut ProjectFileStore) -> bool {
         let saved_at = iso_timestamp(SystemTime::now());
         let text = synth_core::project_file::serialise_project(project.project(), &saved_at);
-        match std::fs::write(path, &text) {
+        // A link is followed, so that the rename replaces the file and not the link.
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        match write_atomic(&target, text.as_bytes()) {
             Ok(()) => {
+                self.question = None;
                 // Marks the project saved; the menu's notice names the real path.
                 let _ = file.save_to_file(project, &saved_at);
                 self.set_notice(file, Message::info(format!("Saved to {}.", path.display())));
@@ -820,6 +836,109 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().project.project().tempo, Project::default().tempo);
         assert!(!h.state().file.has_unsaved_changes(&h.state().project));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn command(h: &mut Harness<'_, State>, command: ProjectCommand) {
+        let s = h.state_mut();
+        s.menu.command(command, &mut s.project, &mut s.file);
+    }
+
+    #[test]
+    fn a_second_new_while_the_question_shows_discards_nothing() {
+        let dir = temp_dir("new-twice");
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(90.0);
+        // Two in a row with no frame between, as two menu clicks while minimised.
+        command(&mut h, ProjectCommand::New);
+        command(&mut h, ProjectCommand::New);
+        assert_eq!(h.state().project.project().tempo, 90.0);
+        h.run_steps(2);
+        command(&mut h, ProjectCommand::New);
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 90.0);
+        assert!(h.state().menu.is_asking());
+        h.get_by_label("Start new project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, Project::default().tempo);
+        assert!(!h.state().menu.is_asking());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_without_unsaved_changes_does_not_ask() {
+        let dir = temp_dir("new-saved");
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(90.0);
+        let path = dir.join("song.synthlab.json");
+        {
+            let s = h.state_mut();
+            assert!(s.menu.save_file(&path, &s.project, &mut s.file));
+        }
+        command(&mut h, ProjectCommand::New);
+        assert!(!h.state().menu.is_asking());
+        assert_eq!(h.state().project.project().tempo, Project::default().tempo);
+        assert_eq!(h.state().menu.file(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_successful_save_withdraws_the_question() {
+        let dir = temp_dir("new-then-save");
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(90.0);
+        command(&mut h, ProjectCommand::New);
+        let path = dir.join("song.synthlab.json");
+        {
+            let s = h.state_mut();
+            // A save that fails keeps it.
+            assert!(!s.menu.save_file(&dir, &s.project, &mut s.file));
+            assert!(s.menu.is_asking());
+            assert!(s.menu.save_file(&path, &s.project, &mut s.file));
+        }
+        assert!(!h.state().menu.is_asking());
+        h.run_steps(2);
+        assert!(h.query_by_label("Start new project").is_none());
+        assert_eq!(h.state().project.project().tempo, 90.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file is replaced, not written over, so a crash mid-save cannot leave half of it.
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        let dir = temp_dir("atomic");
+        let mut h = harness(&dir);
+        let path = dir.join("song.synthlab.json");
+        let old = dir.join("old-contents");
+        std::fs::write(&path, "old").unwrap();
+        // A second name for the old file: writing in place would change it too.
+        std::fs::hard_link(&path, &old).unwrap();
+        {
+            let s = h.state_mut();
+            assert!(s.menu.save_file(&path, &s.project, &mut s.file));
+        }
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("tempo"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporary file is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_keeps_the_link() {
+        let dir = temp_dir("link");
+        let mut h = harness(&dir);
+        let real = dir.join("real.synthlab.json");
+        let link = dir.join("link.synthlab.json");
+        std::fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        {
+            let s = h.state_mut();
+            assert!(s.menu.save_file(&link, &s.project, &mut s.file));
+        }
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("tempo"));
+        assert_eq!(h.state().menu.file(), Some(link.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -206,6 +206,21 @@ fn menus_list_their_commands() {
 }
 
 #[test]
+fn settings_has_nothing_to_show_so_it_cannot_be_chosen() {
+    let mut harness = harness(ShellModel::default(), DEFAULT_WINDOW_SIZE);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run();
+    assert_eq!(take(&mut harness), []);
+    harness.get_by_role_and_label(Role::Button, "Synth Lab").click();
+    harness.run();
+    let settings = harness.get_by_label_contains("Settings…");
+    assert!(settings.accesskit_node().is_disabled());
+    settings.click();
+    harness.run();
+    assert_eq!(take(&mut harness), []);
+}
+
+#[test]
 fn the_help_button_toggles_the_drawer() {
     let mut harness = harness(ShellModel::default(), DEFAULT_WINDOW_SIZE);
     harness.get_by_role_and_label(Role::Button, HELP_BUTTON_LABEL).click();

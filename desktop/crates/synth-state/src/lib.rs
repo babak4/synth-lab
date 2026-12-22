@@ -79,12 +79,32 @@ pub(crate) fn truncate_utf16(s: &str, max: usize) -> String {
 
 /// Writes `bytes` to `path` through a temporary file and a rename, so a crash mid-write never
 /// leaves half a file behind.
-pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        // It may not exist, and the first error is the one to report.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_util::TempDir;
+    use super::write_atomic;
+
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let dir = TempDir::new("atomic");
+        // A folder cannot be replaced by a file, so the rename fails.
+        let path = dir.path().join("taken");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_atomic(&path, b"new").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
 
 #[cfg(test)]

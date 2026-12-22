@@ -219,7 +219,8 @@ fn app_menu(submenu: &Submenu, commands: &[MenuCommand]) -> muda::Result<()> {
 fn item(command: MenuCommand) -> MenuItem {
     let id = MenuItemKind::Command(command).id();
     let shortcut = command.shortcut();
-    let item = MenuItem::with_id(id, command.label(), true, shortcut.and_then(accelerator));
+    let enabled = shell::available(command);
+    let item = MenuItem::with_id(id, command.label(), enabled, shortcut.and_then(accelerator));
     if let Some(symbol) = shortcut.and_then(shifted_symbol)
         && let Err(e) = item.set_key_accelerator(Some(symbol))
     {
