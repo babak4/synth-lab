@@ -1,6 +1,6 @@
 # Synth Lab
 
-Synth Lab is a browser-based subtractive synthesiser built to teach. Every section of the synth has a help button that explains what it does, how to hear it, and how professional synths go further. You play it with your computer keyboard, and a composition tool lets you record or draw multi-track loops.
+Synth Lab is a browser-based subtractive synthesiser built to teach. Every section of the synth has a help button that explains what it does, how to hear it, and how professional synths go further. You play it with your computer keyboard, and a composition tool lets you draw multi-track loops in a piano roll (recording from the keyboard is still to come).
 
 It is a static web app with no accounts, no cloud sync and no third-party tracking. Projects and presets are stored in your browser.
 
@@ -77,7 +77,7 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 A native macOS version, written in Rust, lives in `desktop/` and follows `docs/rust-desktop-port-plan.md`, whose "As built" notes record what each phase did. Phases R0 to R8 are built. It has not been released: signing with a Developer ID and notarisation have never been run, and several checks still need a person ("As built (R8)" in the plan lists them).
 
-It covers what the web app does, apart from a few gaps listed in the plan, with a macOS menu bar, open and save panels, and project files that can be opened from Finder. It is built for macOS 11 or later (not yet tried on 11, or on an Intel Mac).
+It covers what the web app does, apart from a few gaps listed in the plan, with a macOS menu bar, open and save panels, and project files that can be opened from Finder. It is built for macOS 11 or later; that rests on checks of what the executable imports, as it has not been run on 11, or on an Intel Mac.
 
 #### Build and run
 
@@ -193,7 +193,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 ## Status
 
-Synth Lab is in development. The synth, keyboard, presets and help are working and tested. The composition tool is not built yet.
+Synth Lab is in development. The synth, keyboard, presets, help and composition tool are working and tested. Recording from the keyboard and the velocity lane are not built yet.
 
 ## License
 
