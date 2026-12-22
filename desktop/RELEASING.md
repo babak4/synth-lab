@@ -23,7 +23,7 @@ A release is a universal `Synth Lab.app` in a `.dmg`, signed with a Developer ID
 
 1. Set the version in `desktop/Cargo.toml` (`[workspace.package]`), and merge it with the "Desktop (Rust)" check green. The disk image takes its name and version from there, not from the tag.
 2. Tag that commit and push the tag: `git tag desktop-v0.1.0 && git push origin desktop-v0.1.0`.
-3. The workflow drafts a GitHub release with the `.dmg` attached (also kept as a run artifact). Download it on a Mac, open it, drag the app to Applications and start it: Gatekeeper should not complain. Then publish the draft.
+3. The workflow drafts a GitHub release with the `.dmg` attached (also kept as a run artifact). Download it on a Mac, open it, drag the app to Applications and start it: Gatekeeper should not complain. **Play a note in the signed build before publishing the draft release** (press a letter key such as `Q`, or click a key on the on-screen keyboard): audio under the hardened runtime has not been verified. Then publish the draft.
 
 A tag pushed without all the secrets fails and names the missing ones. A manual run (Actions → Desktop release (macOS) → Run workflow) signs and notarises without drafting a release, or, without the secrets, uploads `Synth-Lab-<version>-unsigned.dmg`. That one is only ad-hoc signed, so macOS blocks a downloaded copy.
 
@@ -41,6 +41,8 @@ Then, in `desktop/`:
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 NOTARY_PROFILE=synth-lab cargo xtask bundle --sign "Developer ID Application: Your Name (TEAMID1234)" --notarise
 ```
+
+Before you hand the `.dmg` to anyone, open the app from it and play a note, as above.
 
 `security find-identity -v -p codesigning` lists the identities. Instead of `NOTARY_PROFILE` you can set `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`; `notarytool` then receives the password as a command-line argument, which other processes on the Mac can see while it runs.
 

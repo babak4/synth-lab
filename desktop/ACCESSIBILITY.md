@@ -72,7 +72,7 @@ Control+Option, and Command+F5 turns VoiceOver on and off.
 
 1. **Start.** Open Synth Lab, turn VoiceOver on. Expect the window title, the project name followed by
    "Synth Lab".
-2. **Menus.** VO+M, then the arrows: Synth Lab, File, Edit, View and Help are read, with
+2. **Menus.** VO+M, then the arrows: Synth Lab, File, Edit, View, Window and Help are read, with
    their shortcuts.
 3. **Tab order.** Press Tab from the start: the audio button, project, preset controls, transport,
    master volume, Help drawer, the tabs, the tab's controls, then the keyboard. Each is read with
