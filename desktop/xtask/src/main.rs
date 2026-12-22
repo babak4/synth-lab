@@ -6,7 +6,8 @@
 //! - `check-content`: validates `content/help/` at the repository root (shared with the JS app)
 //!   against the registry and the factory presets, as `npm run content` does (plan R1.8). Warnings
 //!   are printed; any error fails.
-//! - `bundle`: the macOS app and disk image (see [`bundle`], plan R8.1).
+//! - `bundle`: the macOS app and disk image, optionally signed and notarised (see [`bundle`], plan
+//!   R8.1 and R8.2).
 //! - `render-presets`: renders every factory preset and "Try this" patch to a WAV file in
 //!   `target/preset-renders/` for A/B listening against the JS app (plan milestone M1).
 
@@ -23,8 +24,9 @@ const USAGE: &str = "usage: cargo xtask <task>
 tasks:
   check           fmt, clippy -D warnings, tests, check-content, cargo deny
   check-content   validate content/help/ (help entries, glossary, \"Try this\" patches)
-  bundle [--native]  build Synth Lab.app and its .dmg in target/bundle/ (macOS; universal binary
-                  unless --native)
+  bundle [--native] [--sign <identity>] [--notarise]
+                  build Synth Lab.app and its .dmg in target/bundle/ (macOS; universal binary
+                  unless --native; signed ad-hoc unless --sign; see RELEASING.md)
   render-presets  render factory presets and \"Try this\" patches to WAV in target/preset-renders/";
 
 fn main() -> ExitCode {

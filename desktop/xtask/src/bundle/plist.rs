@@ -2,7 +2,7 @@
 
 use super::{APP_NAME, BUNDLE_ID, EXECUTABLE, ICON_NAME, MINIMUM_MACOS};
 
-const COPYRIGHT: &str = "Copyright © 2026 Synth Lab contributors. MIT licence.";
+const COPYRIGHT: &str = "Copyright © 2026 Synth Lab contributors.";
 
 pub fn info_plist(version: &str) -> String {
     let version = version.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -83,7 +83,10 @@ mod tests {
         ] {
             assert_eq!(value_of(&xml, key), value, "{key}");
         }
-        assert!(value_of(&xml, "NSHumanReadableCopyright").contains("Copyright ©"));
+        assert_eq!(
+            value_of(&xml, "NSHumanReadableCopyright"),
+            "<string>Copyright © 2026 Synth Lab contributors.</string>"
+        );
     }
 
     #[test]

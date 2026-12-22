@@ -1,0 +1,123 @@
+name: Desktop release (macOS)
+# A `desktop-v*` tag builds, signs and notarises the .dmg and drafts a GitHub release. A manual run
+# does the same without the release, or builds an unsigned .dmg if the secrets are not set.
+# The secrets are described in desktop/RELEASING.md.
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs:
+      signed: ${{ steps.secrets.outputs.signed }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for the signing secrets
+        id: secrets
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          missing=()
+          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "::error::A release tag needs these repository secrets, which are not set: ${missing[*]} (see desktop/RELEASING.md)"
+            exit 1
+          else
+            echo "::warning::Building an unsigned disk image; secrets not set: ${missing[*]}"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      # The toolchain version comes from desktop/rust-toolchain.toml, which lists no extra targets.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Ad-hoc signed. It also compiles everything before the certificate and passwords are around, so
+      # no dependency's build script runs beside them. No build cache: a release is built from scratch.
+      - name: Build the universal app
+        run: cargo xtask bundle
+      - name: Name the disk image as unsigned
+        if: steps.secrets.outputs.signed == 'false'
+        run: |
+          for dmg in target/bundle/*.dmg; do mv "$dmg" "${dmg%.dmg}-unsigned.dmg"; done
+      - name: Import the Developer ID certificate into a temporary keychain
+        id: certificate
+        if: steps.secrets.outputs.signed == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          password="$(openssl rand -hex 24)"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          # codesign looks only in the keychains on the search list.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no valid Developer ID Application identity"
+            exit 1
+          fi
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - name: Sign, notarise and staple
+        if: steps.secrets.outputs.signed == 'true'
+        env:
+          SIGNING_IDENTITY: ${{ steps.certificate.outputs.identity }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: cargo xtask bundle --sign "$SIGNING_IDENTITY" --notarise
+      - name: Remove the temporary keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.secrets.outputs.signed == 'true' && 'Synth-Lab-dmg' || 'Synth-Lab-dmg-unsigned' }}
+          path: desktop/target/bundle/*.dmg
+          if-no-files-found: error
+
+  # Its own job, so that only this one can write to the repository.
+  draft-release:
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Synth-Lab-dmg
+      - name: Attach the disk image to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" ./*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" ./*.dmg --draft --verify-tag \
+              --title "Synth Lab $GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi
