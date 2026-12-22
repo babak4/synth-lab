@@ -18,7 +18,7 @@ use synth_core::params::registry::{REGISTRY, SECTIONS};
 use synth_state::preset_store::PRESET_NAME_MAX;
 use synth_state::{Message, MessageKind, PatchStore, PresetStore};
 
-use crate::kit::HelpButton;
+use crate::kit::{self, HelpButton};
 use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
 use crate::theme;
 
@@ -221,6 +221,7 @@ impl PresetMenu {
                         }
                     }
                 }
+                kit::reveal_focused(ui);
             })
             .response
             .accessible_name(PRESET_SELECT_LABEL);
@@ -263,7 +264,8 @@ impl PresetMenu {
         if let Some(message) = self.visible_message(presets) {
             let p = theme::palette(ui.ctx());
             let colour = if message.kind == MessageKind::Error { p.danger } else { p.text_muted };
-            ui.label(RichText::new(&message.text).color(colour));
+            let shown = ui.label(RichText::new(&message.text).color(colour));
+            kit::live_polite(ui, &shown);
         }
     }
 

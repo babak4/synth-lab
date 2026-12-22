@@ -6,7 +6,7 @@
 //! that wraps on from where the previous one ended, so a paragraph reads as one flow while links
 //! and terms stay separate widgets.
 
-use egui::{Frame, Margin, RichText, Role, Sense, Stroke, Ui, WidgetInfo};
+use egui::{Frame, Margin, RichText, Role, Sense, Stroke, TextWrapMode, Ui, WidgetInfo};
 use synth_content::{Block, Glossary, Inline};
 
 use super::diagrams;
@@ -105,13 +105,22 @@ pub fn inline(ui: &mut Ui, nodes: &[Inline], glossary: &Glossary) -> Option<Stri
                     let key = &href["term:".len()..];
                     match glossary.get(key) {
                         Some(term) => {
-                            let response = ui.add(egui::Label::new(text.underline()).sense(Sense::click()));
+                            // Kept on one line: egui makes each further line of a label that
+                            // wraps a widget of its own, which would be a Tab stop with no name.
+                            let label = egui::Label::new(text.underline())
+                                .wrap_mode(TextWrapMode::Extend)
+                                .sense(Sense::click());
+                            let response = ui.add(label);
                             let tip = format!("{}. {}", term.term, term.definition);
                             response.widget_info(|| {
                                 let mut info = WidgetInfo::labeled(Role::Button, true, &run.text);
                                 info.current_text_value = Some(tip.clone());
                                 info
                             });
+                            // The definition shows for the keyboard as it does for the pointer.
+                            if response.has_focus() {
+                                response.show_tooltip_text(tip.as_str());
+                            }
                             response.on_hover_text(tip);
                         }
                         // A term missing from the glossary reads as plain text, as in the JS app.

@@ -33,9 +33,112 @@ pub use segmented::Segmented;
 pub use select::Select;
 pub use toggle::Toggle;
 
-use egui::{Align2, Event, Key, Modifiers, Rect, Response, Sense, StrokeKind, Ui};
+use egui::accesskit::Live;
+use egui::style::ScrollAnimation;
+use egui::{
+    Align2, Context, Event, Id, Key, Modifiers, Painter, Rect, Response, RichText, Role, Sense, StrokeKind,
+    Ui, UiBuilder,
+};
 
 use crate::theme::{self, FOCUS_RING_WIDTH};
+
+/// Makes `response`, a label, a polite live region: a screen reader reads its text when it appears
+/// or changes. A label's text is its accessible name, which is what gets read.
+pub fn live_polite(ui: &Ui, response: &Response) {
+    ui.ctx().accesskit_node_builder(response.id, |b| b.set_live(Live::Polite));
+}
+
+/// A line of status text in a `Status` node named `name`, with `text` as its value. The label
+/// inside is the polite live region, because a screen reader announces a live node's name, which
+/// must therefore be the text. `announced` replaces what is announced, for a caller that has to
+/// make a repeated message differ.
+pub fn status_text(ui: &mut Ui, name: &str, text: RichText, announced: Option<String>) -> Response {
+    let spoken = announced.unwrap_or_else(|| text.text().to_owned());
+    let region = UiBuilder::new()
+        .id_salt(("synth-ui::status", name))
+        .accessibility_role(Role::Status)
+        .accessibility_label(name);
+    let inner = ui.scope_builder(region, |ui| {
+        let label = ui.label(text);
+        live_polite(ui, &label);
+        ui.ctx().accesskit_node_builder(label.id, |b| b.set_value(spoken.clone()));
+        label
+    });
+    ui.ctx().accesskit_node_builder(inner.response.id, |b| b.set_value(spoken));
+    inner.inner
+}
+
+/// Draws a group of widgets that goes to the next row of a wrapping row as a whole, rather than
+/// running off the edge of the window. Whether it fits is judged by the width it had last frame.
+pub fn unbroken(ui: &mut Ui, id_salt: &str, add: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with(("synth-ui::unbroken", id_salt));
+    let room = ui.available_size_before_wrap().x;
+    // A group wider than a whole row has nowhere better to go.
+    let at_row_start = room >= ui.max_rect().width() - 0.5;
+    let wraps = |width: f32| width > room && !at_row_start;
+    let wrapped = ui.data(|d| d.get_temp::<f32>(id)).is_some_and(wraps);
+    if wrapped {
+        ui.end_row();
+    }
+    let width = ui.horizontal(add).response.rect.width();
+    ui.data_mut(|d| d.insert_temp(id, width));
+    if wraps(width) != wrapped {
+        ui.ctx().request_discard("a group in a wrapping row no longer fits where it was");
+    }
+}
+
+/// Where [`paint_focus`] records the widget it ringed this pass.
+fn ringed_id() -> Id {
+    Id::unique("synth-ui::focus-ringed")
+}
+
+fn focus_ring(painter: &Painter, rect: Rect, corner: u8, colour: egui::Color32) {
+    painter.rect_stroke(
+        rect.expand(2.0),
+        corner,
+        egui::Stroke::new(FOCUS_RING_WIDTH, colour),
+        StrokeKind::Outside,
+    );
+}
+
+/// The widget that had the focus when the last frame ended.
+fn last_focused_id() -> Id {
+    Id::unique("synth-ui::last-focused")
+}
+
+/// Scrolls to a widget that has just taken the focus, so that the focus can be seen (egui does
+/// not do this itself). Call it inside a scroll area, after the area's contents.
+pub fn reveal_focused(ui: &Ui) {
+    let ctx = ui.ctx();
+    let Some(id) = ctx.memory(egui::Memory::focused) else { return };
+    if ctx.data(|d| d.get_temp::<Option<Id>>(last_focused_id())) == Some(Some(id)) {
+        return;
+    }
+    let Some(response) = ctx.read_response(id) else { return };
+    if response.layer_id == ui.layer_id() && ui.min_rect().contains(response.rect.center()) {
+        ui.scroll_to_rect_animation(response.rect.expand(8.0), None, ScrollAnimation::none());
+        ctx.request_repaint();
+    }
+}
+
+/// Rings the focused widget when it did not paint its own ring, so that focus is visible on the
+/// stock egui widgets too (their own focus stroke is thin, and missing on text fields). Call it
+/// once, after every widget has been drawn.
+pub fn ring_focused(ctx: &Context) {
+    let focused = ctx.memory(egui::Memory::focused);
+    ctx.data_mut(|d| d.insert_temp(last_focused_id(), focused));
+    let Some(id) = focused else { return };
+    if ctx.data(|d| d.get_temp::<(Id, u64)>(ringed_id())) == Some((id, ctx.cumulative_pass_nr())) {
+        return;
+    }
+    let Some(response) = ctx.read_response(id) else { return };
+    // Nothing of it is on screen.
+    if !response.interact_rect.is_positive() {
+        return;
+    }
+    let painter = ctx.layer_painter(response.layer_id).with_clip_rect(response.interact_rect.expand(8.0));
+    focus_ring(&painter, response.rect, theme::radius::MEDIUM, theme::palette(ctx).focus);
+}
 
 /// Removes the key presses `handled` accepts from this frame's input and returns them, so other
 /// handlers (the keyboard player, shortcuts) do not see them. Other keys are left alone.
@@ -69,13 +172,9 @@ pub(crate) fn lock_arrows(ui: &Ui, response: &Response) {
 /// Paints the focus ring (`:focus-visible` in `theme.css`) around a focused widget.
 pub(crate) fn paint_focus(ui: &Ui, response: &Response, rect: Rect, corner: u8) {
     if response.has_focus() {
-        let p = theme::palette(ui.ctx());
-        ui.painter().rect_stroke(
-            rect.expand(2.0),
-            corner,
-            egui::Stroke::new(FOCUS_RING_WIDTH, p.focus),
-            StrokeKind::Outside,
-        );
+        focus_ring(ui.painter(), rect, corner, theme::palette(ui.ctx()).focus);
+        let ringed = (response.id, ui.ctx().cumulative_pass_nr());
+        ui.ctx().data_mut(|d| d.insert_temp(ringed_id(), ringed));
     }
 }
 

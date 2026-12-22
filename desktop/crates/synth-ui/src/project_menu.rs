@@ -22,6 +22,7 @@ use egui::{Align2, Context, EventFilter, Id, Key, Modifiers, RichText, TextEdit,
 use synth_state::project_file_store::PROJECT_NAME_MAX;
 use synth_state::{Message, MessageKind, Persistence, ProjectFileStore, ProjectStore, SaveStatus};
 
+use crate::kit;
 use crate::panels::{PanelPurpose, PanelRequest, PanelSlot};
 use crate::presets::expand_home;
 use crate::theme;
@@ -30,6 +31,8 @@ use crate::theme;
 pub const PROJECT_BUTTON_LABEL: &str = "Project";
 /// The accessible name of the project name field.
 pub const PROJECT_NAME_LABEL: &str = "Project name";
+/// The accessible name of the autosave status beside the button.
+pub const AUTOSAVE_STATUS_LABEL: &str = "Autosave status";
 /// The accessible name of the path field in Open.
 pub const OPEN_FIELD_LABEL: &str = "Open a project file";
 /// The accessible name of the path field in Save as.
@@ -257,9 +260,11 @@ impl ProjectMenu {
             SaveStatus::Saved => ("Saved", p.text_muted),
             SaveStatus::Error => ("Could not save", p.danger),
         };
-        ui.label(RichText::new(text).small().color(colour)).accessible_name("Autosave status");
+        kit::status_text(ui, AUTOSAVE_STATUS_LABEL, RichText::new(text).small().color(colour), None);
         if let Some(notice) = persistence.notice() {
-            ui.label(RichText::new(notice).small().color(p.danger)).on_hover_text(notice);
+            let shown = ui.label(RichText::new(notice).small().color(p.danger));
+            kit::live_polite(ui, &shown);
+            shown.on_hover_text(notice);
             if ui.small_button("\u{d7}").accessible_name("Dismiss project notice").clicked() {
                 actions.push(Action::DismissNotice);
             }
@@ -331,7 +336,8 @@ impl ProjectMenu {
                 if let Some(m) = message {
                     let p = theme::palette(ui.ctx());
                     let colour = if m.kind == MessageKind::Error { p.danger } else { p.text_muted };
-                    ui.label(RichText::new(m.text).color(colour));
+                    let shown = ui.label(RichText::new(m.text).color(colour));
+                    kit::live_polite(ui, &shown);
                 }
                 if ui.button("Close").clicked() {
                     actions.push(Action::ClosePanel);

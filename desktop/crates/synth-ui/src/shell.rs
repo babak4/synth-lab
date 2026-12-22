@@ -13,8 +13,8 @@
 
 use egui::accesskit::Role;
 use egui::{
-    Align, Button, CentralPanel, Context, Frame, Key, KeyboardShortcut, Layout, Modifiers, Panel, ScrollArea,
-    Ui, Vec2, WidgetInfo, vec2,
+    Align, Button, CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Layout, Modifiers, Panel, Pos2,
+    Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use synth_core::params::SECTIONS;
 use synth_core::tabs::{TABS, TabId};
@@ -32,6 +32,15 @@ pub const OUTPUT_BESIDE_KEYBOARD_FROM: f32 = 1240.0;
 /// Width of the output strip when it sits beside the keyboard.
 pub const OUTPUT_STRIP_WIDTH: f32 = 440.0;
 
+/// The accessible name of the top bar's button for the help drawer, which reads "Help".
+pub const HELP_BUTTON_LABEL: &str = "Help drawer";
+
+/// The width the Help button needs at the end of the top bar.
+const HELP_BUTTON_ROOM: f32 = 56.0;
+
+/// The pinned band's height before it has been measured.
+const PINNED_HEIGHT_GUESS: f32 = 160.0;
+
 /// The audio state shown by the top bar's audio button (JS `AudioButton`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioStatus {
@@ -47,6 +56,16 @@ impl AudioStatus {
             AudioStatus::Off => "Start audio",
             AudioStatus::Starting => "Starting…",
             AudioStatus::On => "Audio on",
+        }
+    }
+
+    /// What a screen reader is told when the state changes; the button's label says what a press
+    /// would do as much as how things are.
+    fn announcement(self) -> &'static str {
+        match self {
+            AudioStatus::Off => "Audio is off",
+            AudioStatus::Starting => "Audio is starting",
+            AudioStatus::On => "Audio is on",
         }
     }
 }
@@ -239,9 +258,17 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
             if response.clicked() {
                 actions.push(ShellAction::ToggleAudio);
             }
+            audio_announcement(ui, model.audio, response.rect.min);
             slots.top_bar(ui);
+            if ui.available_size_before_wrap().x < HELP_BUTTON_ROOM {
+                ui.end_row();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Help").clicked() {
+                let help = ui.button("Help");
+                help.widget_info(|| {
+                    WidgetInfo::selected(Role::Button, true, model.help_open, HELP_BUTTON_LABEL)
+                });
+                if help.clicked() {
                     actions.push(ShellAction::Menu(MenuCommand::ToggleHelp));
                 }
             });
@@ -249,12 +276,66 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
     });
     Panel::top("tab-bar").show(ui, |ui| tab_bar(ui, model.tab, &mut actions));
 
+    body_and_pinned(ui, *model, slots);
+    crate::kit::ring_focused(ui.ctx());
+    actions
+}
+
+/// A zero-sized live region carrying the audio state.
+fn audio_announcement(ui: &mut Ui, audio: AudioStatus, at: Pos2) {
+    let id = Id::unique("synth-ui::shell::audio-state");
+    let response = ui.interact(Rect::from_min_size(at, Vec2::ZERO), id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, audio.announcement()));
+    crate::kit::live_polite(ui, &response);
+}
+
+/// Everything below the tab bar. It is drawn in reading order (tab body, help drawer, then the
+/// pinned band), because that is the order Tab follows; so the room for the band is the height it
+/// had last frame, and a frame on which that changes is drawn again.
+fn body_and_pinned(ui: &mut Ui, model: ShellModel, slots: &mut dyn ShellSlots) {
+    let area = ui.available_rect_before_wrap();
     let width = ui.max_rect().width();
-    Panel::bottom("pinned").show(ui, |ui| {
+    let height_id = Id::unique("synth-ui::shell::pinned-height");
+    let pinned_height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(PINNED_HEIGHT_GUESS);
+    let split_y = (area.max.y - pinned_height).max(area.min.y);
+    let overlay = width < DRAWER_OVERLAY_BELOW;
+    let beside = model.help_open && !overlay;
+    let split_x = if beside { area.max.x - HELP_DRAWER_WIDTH } else { area.max.x };
+
+    let body = Rect::from_min_max(area.min, pos2(split_x, split_y));
+    let mut child = ui.new_child(UiBuilder::new().id_salt("shell-body").max_rect(body));
+    CentralPanel::default().show(&mut child, |ui| {
+        ScrollArea::vertical().id_salt("tab-body").auto_shrink([false, false]).show(ui, |ui| {
+            slots.tab_body(ui, model.tab);
+            crate::kit::reveal_focused(ui);
+        });
+    });
+    if beside {
+        let drawer = Rect::from_min_max(pos2(split_x, area.min.y), pos2(area.max.x, split_y));
+        let mut child = ui.new_child(UiBuilder::new().id_salt("shell-drawer").max_rect(drawer));
+        Panel::right("help-drawer")
+            .exact_size(HELP_DRAWER_WIDTH)
+            .resizable(false)
+            .show(&mut child, |ui| slots.help_drawer(ui));
+    }
+    if model.help_open && overlay {
+        egui::Window::new("Help")
+            .id(Id::unique("help-drawer-overlay"))
+            .title_bar(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, vec2(0.0, 0.0))
+            .default_width(HELP_DRAWER_WIDTH.min(width))
+            .show(ui.ctx(), |ui| slots.help_drawer(ui));
+    }
+
+    let mut child = ui.new_child(UiBuilder::new().id_salt("shell-pinned").max_rect(area));
+    let pinned = Panel::bottom("pinned").show(&mut child, |ui| {
         if width >= OUTPUT_BESIDE_KEYBOARD_FROM {
             ui.horizontal_top(|ui| {
                 let keyboard_width = ui.available_width() - OUTPUT_STRIP_WIDTH - ui.spacing().item_spacing.x;
-                ui.allocate_ui(vec2(keyboard_width, 0.0), |ui| slots.keyboard(ui));
+                // Top down: the zone's rows go under each other, not along this row.
+                let column = Layout::top_down(Align::Min);
+                ui.allocate_ui_with_layout(vec2(keyboard_width, 0.0), column, |ui| slots.keyboard(ui));
                 ui.allocate_ui(vec2(OUTPUT_STRIP_WIDTH, 0.0), |ui| slots.output_strip(ui));
             });
         } else {
@@ -262,30 +343,11 @@ pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<
             slots.keyboard(ui);
         }
     });
-
-    let overlay = width < DRAWER_OVERLAY_BELOW;
-    if model.help_open && !overlay {
-        Panel::right("help-drawer")
-            .exact_size(HELP_DRAWER_WIDTH)
-            .resizable(false)
-            .show(ui, |ui| slots.help_drawer(ui));
+    let height = pinned.response.rect.height();
+    if (height - pinned_height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(height_id, height));
+        ui.ctx().request_discard("the pinned band changed height");
     }
-    CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical()
-            .id_salt("tab-body")
-            .auto_shrink([false, false])
-            .show(ui, |ui| slots.tab_body(ui, model.tab));
-    });
-    if model.help_open && overlay {
-        egui::Window::new("Help")
-            .id(egui::Id::unique("help-drawer-overlay"))
-            .title_bar(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_TOP, vec2(0.0, 0.0))
-            .default_width(HELP_DRAWER_WIDTH.min(width))
-            .show(ui.ctx(), |ui| slots.help_drawer(ui));
-    }
-    actions
 }
 
 /// Menu shortcuts pressed this frame. Undo and redo only fire when there is something to undo or redo.

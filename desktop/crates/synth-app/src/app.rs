@@ -23,6 +23,8 @@
 //! `panels.rs` where there are any, and typed paths elsewhere. Files that Finder or the command line
 //! ask for are opened by `open_files.rs`.
 
+#[cfg(test)]
+mod accessibility;
 mod menu;
 mod open_files;
 mod panels;
@@ -734,15 +736,27 @@ struct Slots<'a> {
 
 impl ShellSlots for Slots<'_> {
     fn top_bar(&mut self, ui: &mut Ui) {
-        self.project_menu.show(ui, &mut self.editor.project, self.project_file, self.persistence);
-        let _ = self.preset_menu.show(ui, self.presets, &mut self.editor.patch);
-        self.composer.transport.extend(transport::transport_bar(ui, &self.transport));
-        let mut db = self.app.master_volume_db();
-        if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
-            self.app.set_global(ParamId::MasterVolume, db);
-        }
+        // Each group moves to the next row as a whole when the window has no room for it.
+        kit::unbroken(ui, "project", |ui| {
+            self.project_menu.show(ui, &mut self.editor.project, self.project_file, self.persistence);
+        });
+        kit::unbroken(ui, "preset", |ui| {
+            let _ = self.preset_menu.show(ui, self.presets, &mut self.editor.patch);
+        });
+        kit::unbroken(ui, "transport", |ui| {
+            self.composer.transport.extend(transport::transport_bar(ui, &self.transport));
+        });
+        kit::unbroken(ui, "master", |ui| {
+            let mut db = self.app.master_volume_db();
+            if ui.add(Slider::new(ParamId::MasterVolume, &mut db)).changed() {
+                self.app.set_global(ParamId::MasterVolume, db);
+            }
+        });
         if let Some(error) = self.audio_error {
-            ui.colored_label(synth_ui::theme::palette(ui.ctx()).danger, error);
+            kit::unbroken(ui, "audio-error", |ui| {
+                let shown = ui.colored_label(synth_ui::theme::palette(ui.ctx()).danger, error);
+                kit::live_polite(ui, &shown);
+            });
         }
     }
 

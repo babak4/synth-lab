@@ -39,10 +39,8 @@ mod tests;
 
 pub use draw::{FrameStats, KEY_WIDTH, RULER_HEIGHT, css_colour, grid_size};
 
-use egui::accesskit::{Live, Role};
-use egui::{
-    Button, Color32, Event, EventFilter, Key, Rect, Response, Sense, StrokeKind, Ui, Vec2, WidgetInfo, vec2,
-};
+use egui::accesskit::Role;
+use egui::{Button, Color32, Event, EventFilter, Key, Rect, Response, Sense, Ui, Vec2, WidgetInfo, vec2};
 use synth_core::contracts::Note;
 use synth_core::piano_roll::edit_keys::{EditKeyContext, interpret_edit_key};
 use synth_core::piano_roll::gesture::{dragged, row_at};
@@ -58,7 +56,8 @@ use synth_core::piano_roll::viewport::{Axis, ZOOM_STEP, content_ticks_for, x_to_
 use synth_state::Editor;
 use synth_state::piano_roll::{PianoRollEdit, PianoRollView, Pointer, Tool};
 
-use crate::theme::{self, FOCUS_RING_WIDTH};
+use crate::kit;
+use crate::theme;
 
 /// How long a placed or transposed note sounds, in seconds (`PREVIEW_MS`).
 pub const PREVIEW_SECONDS: f64 = 0.22;
@@ -267,6 +266,7 @@ fn edit_toolbar(ui: &mut Ui, edit: &mut PianoRollEdit) {
                     edit.set_snap(o.setting);
                 }
             }
+            kit::reveal_focused(ui);
         });
         ui.separator();
         for d in DIVISIONS {
@@ -300,12 +300,8 @@ fn status_line(ui: &mut Ui, edit: &PianoRollEdit) {
     if edit.status_seq % 2 == 1 {
         text.push('\u{200b}');
     }
-    let response = ui.add(egui::Label::new(egui::RichText::new(edit.status.as_str()).weak().small()));
-    response.widget_info(|| WidgetInfo::labeled(Role::Status, true, STATUS_LABEL));
-    ui.ctx().accesskit_node_builder(response.id, |b| {
-        b.set_live(Live::Polite);
-        b.set_value(text);
-    });
+    let shown = egui::RichText::new(edit.status.as_str()).weak().small();
+    kit::status_text(ui, STATUS_LABEL, shown, Some(text));
 }
 
 /// Mouse and key modifiers in the core's shape (`meta` is Cmd).
@@ -597,14 +593,7 @@ fn grid(
     let painter = ui.painter_at(rect);
     state.last_frame = draw::paint(&painter, rect, p, &scene);
     state.frames += 1;
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            2.0,
-            egui::Stroke::new(FOCUS_RING_WIDTH, p.focus),
-            StrokeKind::Outside,
-        );
-    }
+    kit::paint_focus(ui, &response, rect, theme::radius::SMALL);
 }
 
 impl PianoRollState {

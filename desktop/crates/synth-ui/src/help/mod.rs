@@ -14,11 +14,12 @@ pub mod render;
 #[cfg(test)]
 mod tests;
 
-use egui::{Button, Frame, RichText, Role, ScrollArea, Ui, WidgetInfo};
+use egui::{Button, Frame, RichText, Role, ScrollArea, Ui, UiBuilder, WidgetInfo};
 use synth_content::{EntryKind, HelpContent, HelpEntry, build_index};
 use synth_core::contracts::Preset;
 use synth_state::{AbSide, HelpStore, INDEX_ID, TryThisStore};
 
+use crate::kit;
 use crate::theme;
 
 /// What the drawer draws from.
@@ -84,6 +85,7 @@ pub fn drawer(ui: &mut Ui, model: &DrawerModel<'_>) -> Vec<HelpAction> {
             } else {
                 ui.label(format!("There is no help entry called “{current}”."));
             }
+            kit::reveal_focused(ui);
         });
         let y = output.state.clamped_offset().y;
         if !changed && y != model.help.scroll(current) {
@@ -190,38 +192,44 @@ fn try_this_cards(ui: &mut Ui, store: &TryThisStore, entry: &HelpEntry, actions:
     for (i, t) in entry.front.try_this.iter().enumerate() {
         let active = store.is_active(&entry.front.id, i);
         let frame = Frame::group(ui.style()).fill(if active { p.accent_soft } else { p.surface });
-        let card = frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(&t.title);
-            ui.label(&t.description);
-            ui.horizontal(|ui| {
-                if ui.button("Set it up").clicked() {
-                    actions.push(HelpAction::TrySetUp { entry_id: entry.front.id.clone(), index: i });
-                }
-                if active {
-                    let side = match store.showing() {
-                        AbSide::A => "A",
-                        AbSide::B => "B",
-                    };
-                    let name = match store.showing() {
-                        AbSide::B => "A/B: now hearing the experiment (B)",
-                        AbSide::A => "A/B: now hearing your sound from before (A)",
-                    };
-                    let ab = ui.button(format!("A/B  {side}"));
-                    ab.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                    if ab.clicked() {
-                        actions.push(HelpAction::TryToggle);
+        // Its buttons are its children in the accessibility tree, so each "Set it up" is told
+        // apart by the experiment it is in.
+        let card = UiBuilder::new()
+            .id_salt(("synth-ui::help::experiment", i))
+            .accessibility_role(Role::Article)
+            .accessibility_label(format!("Experiment: {}", t.title));
+        ui.scope_builder(card, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong(&t.title);
+                ui.label(&t.description);
+                ui.horizontal(|ui| {
+                    if ui.button("Set it up").clicked() {
+                        actions.push(HelpAction::TrySetUp { entry_id: entry.front.id.clone(), index: i });
                     }
-                    if ui.button("Play note").clicked() {
-                        actions.push(HelpAction::TryPlay);
+                    if active {
+                        let side = match store.showing() {
+                            AbSide::A => "A",
+                            AbSide::B => "B",
+                        };
+                        let name = match store.showing() {
+                            AbSide::B => "A/B: now hearing the experiment (B)",
+                            AbSide::A => "A/B: now hearing your sound from before (A)",
+                        };
+                        let ab = ui.button(format!("A/B  {side}"));
+                        ab.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+                        if ab.clicked() {
+                            actions.push(HelpAction::TryToggle);
+                        }
+                        if ui.button("Play note").clicked() {
+                            actions.push(HelpAction::TryPlay);
+                        }
+                        if ui.button("Undo").clicked() {
+                            actions.push(HelpAction::TryUndo);
+                        }
                     }
-                    if ui.button("Undo").clicked() {
-                        actions.push(HelpAction::TryUndo);
-                    }
-                }
+                });
             });
         });
-        let name = format!("Experiment: {}", t.title);
-        card.response.widget_info(|| WidgetInfo::labeled(Role::Article, true, &name));
     }
 }

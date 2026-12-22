@@ -8,12 +8,13 @@
 
 use egui::{
     Button, Color32, CornerRadius, Id, Key, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    Vec2, WidgetInfo, pos2,
+    UiBuilder, Vec2, WidgetInfo, pos2,
 };
 use synth_core::contracts::{MAX_TRACKS, Note, Project, Track};
 
 use synth_state::ProjectStore;
 
+use crate::kit;
 use crate::theme;
 
 #[cfg(test)]
@@ -317,7 +318,13 @@ pub fn track_list(ui: &mut Ui, project: &Project, selected: &str) -> Vec<TrackAc
         }
     });
     for (index, track) in project.tracks.iter().enumerate() {
-        ui.push_id(("synth-ui::track", &track.id), |ui| {
+        // Each row is a named group, so a screen reader can tell the rows' controls apart even
+        // when two tracks share a name.
+        let row = UiBuilder::new()
+            .id_salt(("synth-ui::track", &track.id))
+            .accessibility_role(Role::Group)
+            .accessibility_label(format!("Track row {}: {}", index + 1, track.name));
+        ui.scope_builder(row, |ui| {
             track_row(ui, project, track, index, track.id == selected, &mut actions);
         });
     }
@@ -354,14 +361,7 @@ fn track_row(
                     StrokeKind::Inside,
                 );
             }
-            if response.has_focus() {
-                ui.painter().rect_stroke(
-                    rect.expand(1.0),
-                    CornerRadius::same(4),
-                    Stroke::new(2.0, p.focus),
-                    StrokeKind::Outside,
-                );
-            }
+            kit::paint_focus(ui, &response, rect, theme::radius::SMALL);
             let label = format!("Select {name}");
             response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
             if response.on_hover_text(format!("{name}, track {} of {count}", index + 1)).clicked() {
@@ -482,14 +482,10 @@ fn overview(ui: &mut Ui, project: &Project, track: &Track, selected: bool, colou
             let size = Vec2::new(m.w as f32 * rect.width(), (m.h as f32 * rect.height()).max(2.0));
             painter.rect_filled(Rect::from_min_size(min, size), CornerRadius::ZERO, colour);
         }
-        let stroke = if response.has_focus() {
-            Stroke::new(2.0, p.focus)
-        } else if selected {
-            Stroke::new(1.5, colour)
-        } else {
-            Stroke::new(1.0, p.border.gamma_multiply(0.5))
-        };
+        let stroke =
+            if selected { Stroke::new(1.5, colour) } else { Stroke::new(1.0, p.border.gamma_multiply(0.5)) };
         painter.rect_stroke(rect, CornerRadius::same(theme::radius::SMALL), stroke, StrokeKind::Inside);
+        kit::paint_focus(ui, &response, rect, theme::radius::SMALL);
     }
     let label = format!(
         "Select {}: {} over {} bars",

@@ -76,6 +76,12 @@ fn alpha(c: Color32, a: f64) -> Color32 {
     c.gamma_multiply(a.clamp(0.0, 1.0) as f32)
 }
 
+/// The edge of a note. A track colour (and a soft note's faint fill) need not stand out from the
+/// grid, so the edge is what does, at 3:1 or better; a selected note's is twice as wide.
+fn note_outline(p: &Palette, selected: bool) -> Stroke {
+    if selected { Stroke::new(2.0, p.text) } else { Stroke::new(1.0, p.text_muted) }
+}
+
 /// Paints the whole piano roll into `rect`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn paint(painter: &Painter, rect: Rect, p: &Palette, scene: &Scene<'_>) -> FrameStats {
@@ -169,9 +175,9 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, p: &Palette, scene: &Scene<'_
         if (scene.is_selected)(&r.id) {
             stats.selected_notes += 1;
             gp.rect_filled(nr, 0.0, alpha(Color32::WHITE, 0.35));
-            gp.rect_stroke(nr.shrink(1.0), 0.0, Stroke::new(2.0, p.text), StrokeKind::Inside);
-        } else if r.w >= 4.0 && r.h >= 4.0 {
-            gp.rect_stroke(nr, 0.0, Stroke::new(1.0, alpha(Color32::BLACK, 0.55)), StrokeKind::Inside);
+            gp.rect_stroke(nr.shrink(1.0), 0.0, note_outline(p, true), StrokeKind::Inside);
+        } else {
+            gp.rect_stroke(nr, 0.0, note_outline(p, false), StrokeKind::Inside);
         }
         if r.w >= 14.0 && r.h >= 6.0 {
             let handle =
@@ -327,6 +333,41 @@ pub(crate) fn paint(painter: &Painter, rect: Rect, p: &Palette, scene: &Scene<'_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{DARK, LIGHT, contrast};
+
+    /// What `c`, possibly translucent, looks like over the opaque `bg`.
+    fn over(c: Color32, bg: Color32) -> Color32 {
+        let under = |top: u8, bottom: u8| {
+            top.saturating_add((f32::from(bottom) * (1.0 - f32::from(c.a()) / 255.0)).round() as u8)
+        };
+        Color32::from_rgb(under(c.r(), bg.r()), under(c.g(), bg.g()), under(c.b(), bg.b()))
+    }
+
+    #[test]
+    fn note_edges_stand_out_from_every_grid_background() {
+        for (name, p) in [("light", LIGHT), ("dark", DARK)] {
+            let black_row = over(alpha(Color32::BLACK, 0.14), p.bg);
+            let backgrounds = [
+                ("white row", p.bg),
+                ("black row", black_row),
+                ("past the end", over(alpha(Color32::BLACK, 0.22), p.bg)),
+                ("black row past the end", over(alpha(Color32::BLACK, 0.22), black_row)),
+                ("loop", over(alpha(p.accent_soft, 0.5), p.bg)),
+                ("black row in the loop", over(alpha(p.accent_soft, 0.5), black_row)),
+            ];
+            for (state, edge) in [("note", note_outline(&p, false)), ("selected", note_outline(&p, true))] {
+                for (ground, bg) in backgrounds {
+                    let ratio = contrast(edge.color, bg);
+                    assert!(ratio >= 3.0, "{name} {state} on {ground}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_note_has_a_wider_edge() {
+        assert!(note_outline(&LIGHT, true).width >= 2.0 * note_outline(&LIGHT, false).width);
+    }
 
     #[test]
     fn reads_css_hex_colours() {
