@@ -7,8 +7,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use synth_core::tabs::{TABS, TabId};
 use synth_ui::shell::{
-    self, AudioStatus, DEFAULT_WINDOW_SIZE, HELP_DRAWER_WIDTH, MIN_WINDOW_SIZE, MenuCommand, Placeholders,
-    ShellAction, ShellModel,
+    self, AudioStatus, DEFAULT_WINDOW_SIZE, HELP_BUTTON_LABEL, HELP_DRAWER_WIDTH, MIN_WINDOW_SIZE,
+    MenuCommand, Placeholders, ShellAction, ShellModel,
 };
 
 #[derive(Default)]
@@ -195,11 +195,9 @@ fn menus_list_their_commands() {
     for title in ["File", "Edit", "View"] {
         harness.get_by_role_and_label(Role::Button, title);
     }
-    assert_eq!(
-        harness.get_all_by_role_and_label(Role::Button, "Help").count(),
-        2,
-        "Help menu and Help button"
-    );
+    // The last menu; the top bar's button has a name of its own.
+    harness.get_by_role_and_label(Role::Button, "Help");
+    harness.get_by_role_and_label(Role::Button, HELP_BUTTON_LABEL);
     harness.get_by_role_and_label(Role::Button, "File").click();
     harness.run();
     harness.get_by_label_contains("Open project…").click();
@@ -208,14 +206,47 @@ fn menus_list_their_commands() {
 }
 
 #[test]
+fn settings_has_nothing_to_show_so_it_cannot_be_chosen() {
+    let mut harness = harness(ShellModel::default(), DEFAULT_WINDOW_SIZE);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run();
+    assert_eq!(take(&mut harness), []);
+    harness.get_by_role_and_label(Role::Button, "Synth Lab").click();
+    harness.run();
+    let settings = harness.get_by_label_contains("Settings…");
+    assert!(settings.accesskit_node().is_disabled());
+    settings.click();
+    harness.run();
+    assert_eq!(take(&mut harness), []);
+}
+
+#[test]
 fn the_help_button_toggles_the_drawer() {
     let mut harness = harness(ShellModel::default(), DEFAULT_WINDOW_SIZE);
-    // "Help" is also the last menu; the top-bar button is the lower one.
-    let button = harness
-        .get_all_by_role_and_label(Role::Button, "Help")
-        .max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap();
-    button.click();
+    harness.get_by_role_and_label(Role::Button, HELP_BUTTON_LABEL).click();
     harness.run();
     assert_eq!(take(&mut harness), [ShellAction::Menu(MenuCommand::ToggleHelp)]);
+}
+
+#[test]
+fn with_a_native_menu_the_window_has_no_menu_bar_and_takes_no_shortcuts() {
+    let model = ShellModel { native_menu: true, can_undo: true, can_redo: true, ..ShellModel::default() };
+    let mut harness = harness(model, DEFAULT_WINDOW_SIZE);
+    for title in ["File", "Edit", "View"] {
+        assert!(harness.query_by_role_and_label(Role::Button, title).is_none(), "{title}");
+    }
+    // Only the top bar's button for the help drawer is left.
+    assert!(harness.query_by_role_and_label(Role::Button, "Help").is_none());
+    harness.get_by_role_and_label(Role::Button, HELP_BUTTON_LABEL);
+    for (modifiers, key) in [
+        (Modifiers::COMMAND, Key::Num2),
+        (Modifiers::COMMAND, Key::S),
+        (Modifiers::COMMAND, Key::Z),
+        (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+        (Modifiers::COMMAND, Key::Q),
+    ] {
+        harness.key_press_modifiers(modifiers, key);
+    }
+    harness.run();
+    assert_eq!(take(&mut harness), []);
 }

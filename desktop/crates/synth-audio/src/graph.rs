@@ -151,6 +151,12 @@ impl AudioGraph {
         self.sample_rate
     }
 
+    /// Puts the master level at `gain` with no ramp, for a graph that has not rendered yet. A new
+    /// graph would otherwise fade from the default level, which a muted run must not do.
+    pub(crate) fn start_at_master_gain(&mut self, gain: f32) {
+        self.master = MasterChain::new(self.sample_rate, gain_to_db(gain));
+    }
+
     /// The next frame to render.
     pub fn frame(&self) -> SampleTime {
         SampleTime(self.frame)
@@ -192,7 +198,7 @@ impl AudioGraph {
         self.publish_view();
         if frames > 0 {
             let deadline = frames as f64 / self.sample_rate;
-            self.shared.record_load(started.elapsed().as_secs_f64() / deadline);
+            self.shared.record_load(frames, started.elapsed().as_secs_f64() / deadline);
         }
     }
 
@@ -262,7 +268,7 @@ impl AudioGraph {
                 }
             }
             CommandKind::SetMasterGain { gain } => {
-                self.master.set_volume_db(20.0 * f64::from(gain.max(0.0)).log10());
+                self.master.set_volume_db(gain_to_db(gain));
             }
             // The sequencer runs from `Message::Seq` events made by `SequencerFeed` on the control
             // side; transport state lives there.
@@ -357,6 +363,11 @@ impl AudioGraph {
         }
         self.shared.view.write(&self.view);
     }
+}
+
+/// A linear master gain in dB (minus infinity for 0).
+fn gain_to_db(gain: f32) -> f64 {
+    20.0 * f64::from(gain.max(0.0)).log10()
 }
 
 /// Routes sequencer notes to the engines at their frames.

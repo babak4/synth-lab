@@ -108,6 +108,24 @@ pub mod font {
     pub const HEADING: f32 = 18.0;
 }
 
+/// The on-screen keyboard's colours. Its keys are white and black in both themes, so these are
+/// fixed, not tokens; a held key's colour stands out from both kinds of key.
+pub mod piano_keys {
+    use super::{Color32, hex};
+
+    pub const WHITE: Color32 = hex(0x00fd_fdfb);
+    pub const BLACK: Color32 = hex(0x001d_1d1d);
+    /// The line round each key.
+    pub const EDGE: Color32 = hex(0x0055_504a);
+    pub const HELD: Color32 = hex(0x000f_8b8b);
+    /// Computer-key letters on a held, a white and a black key.
+    pub const HELD_LABEL: Color32 = Color32::BLACK;
+    pub const WHITE_LABEL: Color32 = hex(0x0044_4444);
+    pub const BLACK_LABEL: Color32 = hex(0x00ee_eeee);
+    /// The note name on each white C.
+    pub const NOTE_NAME: Color32 = hex(0x006b_6b6b);
+}
+
 /// Width of the keyboard focus ring (`outline: 3px solid var(--focus)`).
 pub const FOCUS_RING_WIDTH: f32 = 3.0;
 
@@ -139,6 +157,8 @@ pub fn style_with(style: &mut Style, theme: Theme) {
     v.extreme_bg_color = p.surface;
     v.faint_bg_color = p.surface_2;
     v.hyperlink_color = p.accent;
+    // egui's own weak text is the text colour faded, which is not held to any contrast.
+    v.weak_text_color = Some(p.text_muted);
     v.error_fg_color = p.danger;
     v.warn_fg_color = p.danger;
     v.selection.bg_fill = p.accent;
@@ -225,6 +245,86 @@ mod tests {
             for (pair, fg, bg) in graphical {
                 assert!(contrast(fg, bg) >= 3.0, "{name} {pair}: {:.2}", contrast(fg, bg));
             }
+        }
+    }
+
+    /// WCAG 2.1 SC 1.4.3 for the text the desktop app puts on fills the JS app does not use.
+    #[test]
+    fn text_meets_aa_on_every_fill_it_is_drawn_on() {
+        for (name, p) in [("light", LIGHT), ("dark", DARK)] {
+            let fills = [
+                ("bg", p.bg),
+                ("surface", p.surface),
+                ("surface-2", p.surface_2),
+                ("accent-soft", p.accent_soft),
+            ];
+            let text =
+                [("text", p.text), ("text-muted", p.text_muted), ("accent", p.accent), ("danger", p.danger)];
+            for (fill, bg) in fills {
+                for (ink, fg) in text {
+                    assert!(contrast(fg, bg) >= 4.5, "{name} {ink}/{fill}: {:.2}", contrast(fg, bg));
+                }
+            }
+            // The lit clip indicator.
+            assert!(contrast(p.accent_contrast, p.danger) >= 4.5, "{name} accent-contrast/danger");
+        }
+    }
+
+    /// WCAG 2.1 SC 1.4.11: the non-text parts that carry state.
+    #[test]
+    fn state_carrying_parts_meet_three_to_one() {
+        for (name, p) in [("light", LIGHT), ("dark", DARK)] {
+            let pairs = [
+                // The focus ring, on anything it can be drawn over.
+                ("focus/bg", p.focus, p.bg),
+                ("focus/surface", p.focus, p.surface),
+                ("focus/surface-2", p.focus, p.surface_2),
+                ("focus/accent-soft", p.focus, p.accent_soft),
+                // The knob's value arc and the slider's handle, on their section.
+                ("arc/surface", p.accent, p.surface),
+                ("arc/bg", p.accent, p.bg),
+                // The knob's pointer, on the dial.
+                ("pointer/dial", p.text, p.surface_2),
+                // A toggle's lamp, lit and hollow, on the pill at rest and under the pointer.
+                ("lamp on/surface-2", p.accent, p.surface_2),
+                ("lamp on/accent-soft", p.accent, p.accent_soft),
+                ("lamp off/surface-2", p.text_muted, p.surface_2),
+                ("lamp off/accent-soft", p.text_muted, p.accent_soft),
+                // Selected segments, tabs and switch buttons against unselected ones.
+                ("selected/surface", p.accent, p.surface),
+                ("selected/surface-2", p.accent, p.surface_2),
+                // The level meter and its hot colour.
+                ("meter/track", p.accent, p.surface_2),
+                ("meter hot/track", p.danger, p.surface_2),
+            ];
+            for (pair, fg, bg) in pairs {
+                assert!(contrast(fg, bg) >= 3.0, "{name} {pair}: {:.2}", contrast(fg, bg));
+            }
+        }
+    }
+
+    #[test]
+    fn piano_keys_show_their_state_and_their_labels() {
+        use piano_keys as k;
+        assert!(contrast(k::HELD, k::WHITE) >= 3.0);
+        assert!(contrast(k::HELD, k::BLACK) >= 3.0);
+        assert!(contrast(k::EDGE, k::WHITE) >= 3.0);
+        for (pair, fg, bg) in [
+            ("held", k::HELD_LABEL, k::HELD),
+            ("white", k::WHITE_LABEL, k::WHITE),
+            ("black", k::BLACK_LABEL, k::BLACK),
+            ("note name", k::NOTE_NAME, k::WHITE),
+        ] {
+            assert!(contrast(fg, bg) >= 4.5, "{pair}: {:.2}", contrast(fg, bg));
+        }
+    }
+
+    #[test]
+    fn weak_text_is_the_muted_token() {
+        let ctx = Context::default();
+        apply(&ctx);
+        for (theme, p) in [(Theme::Light, LIGHT), (Theme::Dark, DARK)] {
+            assert_eq!(ctx.style_of(theme).visuals.weak_text_color(), p.text_muted);
         }
     }
 

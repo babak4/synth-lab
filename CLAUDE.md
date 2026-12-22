@@ -37,7 +37,7 @@ First-time e2e setup: `npx playwright install chromium firefox webkit`.
 
 ## Architecture
 
-Synth Lab is a browser subtractive synth with a keyboard player, and a planned multi-track piano-roll composer. It is React 19 + Zustand + Vite + TypeScript (strict), with a Web Audio engine. The PRD and phased plan are in `Synth Lab — Educational Synthesiser PRD.md` and `synth-lab-implementation-plan.md`; the plan's task IDs (T0.2, T1.7 …) appear in code comments and test names.
+Synth Lab is a browser subtractive synth with a keyboard player and a multi-track piano-roll composer (recording from the keyboard is not built yet). It is React 19 + Zustand + Vite + TypeScript (strict), with a Web Audio engine. A Rust port for macOS lives in `desktop/` (see "Desktop app" below); the other sections of this file describe the web app. The PRD and phased plan are in `Synth Lab — Educational Synthesiser PRD.md` and `synth-lab-implementation-plan.md`; the plan's task IDs (T0.2, T1.7 …) appear in code comments and test names.
 
 **Layers and the one rule that holds them together.** `src/audio/` owns all Web Audio. `src/ui/` must not import `src/audio/` (ESLint enforces this). The only bridges are the interfaces in `src/core/contracts/` (`SynthEngine`, `AudioHost`, `TrackMixer`) and the event bus. `src/core/` is pure TypeScript with no DOM or Web Audio, and it is where logic should go so it can be unit-tested in Node. `src/app/runtime.ts` is the composition root: the only file that builds real audio and wires it to the UI. `src/app/mock-services.ts` builds the same services on `MockEngine`/`MockAudioHost` for tests.
 
@@ -45,7 +45,7 @@ Synth Lab is a browser subtractive synth with a keyboard player, and a planned m
 
 **State flow.** Zustand stores, all created with `createStore` from `zustand/vanilla` so tests and non-React code can use them: `patch-store` (the editable patch; `bindEngineToPatch` pushes diffs to the engine), `app-store` (master volume, keyboard octave/velocity, tempo, audio state), `preset-store` (factory and user presets, persisted via `idb-keyval` behind `state/storage.ts`), `notes-store` (what is sounding, derived from bus events), `help-store` and `try-this`. React reads them through `useStore`; services are passed down via `ServicesContext` in `app/context.tsx`.
 
-**Events.** `core/contracts/events.ts` defines a typed `EventBus`. Note on/off, sustain and panic come from `KeyboardPlayer` (`ui/keyboard/`) and the on-screen keyboard, and are routed to the engine by `app/note-router.ts`. The sequencer will schedule its own notes and is deliberately excluded from that routing. Events carry `audioTime` so a recorder can place them on the audio clock.
+**Events.** `core/contracts/events.ts` defines a typed `EventBus`. Note on/off, sustain and panic come from `KeyboardPlayer` (`ui/keyboard/`) and the on-screen keyboard, and are routed to the engine by `app/note-router.ts`. The sequencer schedules its own notes and is deliberately excluded from that routing. Events carry `audioTime` so a recorder can place them on the audio clock.
 
 **Audio engine.** `SynthEngineImpl` (`audio/engine.ts`) is one per track. Per note it creates a `Voice` (`audio/voice/voice.ts`: oscillator slots with crossfaded waveform swaps, a `BiquadFilterNode` driven by envelope/LFO/key-tracking in cents, amp and filter `Envelope`s). `VoiceAllocator` (`voice/allocator.ts`) is pure policy for poly, mono, legato, stealing and sustain; it is fuzz-tested. Modulation is `LfoUnit` (`modulation/`). Two worklets are hand-written plain JS in `audio/worklets/`: a PolyBLEP pulse and a stereo delay. The delay is a worklet deliberately, because Chromium inserts an extra render quantum into `DelayNode` feedback loops, so echoes drift off the grid.
 
@@ -64,9 +64,29 @@ Synth Lab is a browser subtractive synth with a keyboard player, and a planned m
 
 ## Conventions that aren't obvious from the code
 
-- Time is audio-clock seconds in the engine and events; ticks (PPQ 960) are for the sequencer and project model, which are not built yet.
+- Time is audio-clock seconds in the engine and events; ticks (PPQ 960) are for the sequencer and project model.
 - Values are stored in registry units (Hz, seconds, fractions for `%`, dB for master). Never divide `%` values by 100 in the engine.
 - Keyboard player and help both claim `?`/Esc/arrow keys; check their guards (`isTypingTarget`, `[data-arrow-owner]`, `isHelpKey`) before adding global key handling.
 - Canvas visualisers all subscribe to one `requestAnimationFrame` loop in `ui/visualisers/raf-loop.ts`; do not add a loop per canvas.
-- Phase status and remaining work are tracked in `synth-lab-implementation-plan.md`. Phase 5 (sequencer, piano roll, undo, recording, persistence) and T6 are not implemented.
+- Phase status and remaining work are tracked in `synth-lab-implementation-plan.md`. Of Phase 5, the sequencer, piano roll, undo and persistence are implemented; recording (T5.5) and the velocity lane (T5.3c) are not, nor is T6.
 - Work is on `main` and pushed to `origin` (github.com/babak4/synth-lab). `README.md` holds the user-facing overview and roadmap; keep it in step when a phase completes.
+
+## Desktop app (Rust, `desktop/`)
+
+Plan and as-built notes: `docs/rust-desktop-port-plan.md` (task IDs R0.1 …). The web app is the behavioural reference; do not change it for the port. Release steps: `desktop/RELEASING.md`.
+
+```bash
+make desktop                                # cargo run -p synth-app
+make desktop-check                          # cargo xtask check: rustfmt, clippy pedantic -D warnings, tests, help content, cargo deny (CI)
+cd desktop && cargo test -p synth-dsp       # one crate
+cd desktop && cargo test -p synth-app accessibility                 # by name
+cd desktop && cargo test -p synth-audio --test bridge               # one integration test file
+cd desktop && cargo xtask check-content     # help content only
+cd desktop && cargo xtask bundle            # universal Synth Lab.app and .dmg in target/bundle/, ad-hoc signed; --native, --sign <identity>, --notarise
+```
+
+**Crates.** `synth-core` (pure: registry, contracts, sequencer and piano-roll maths), `synth-dsp` (allocation-free DSP), `synth-audio` (cpal host, the audio thread, lock-free queues), `synth-state` (stores, persistence), `synth-content` (help), `synth-ui` (egui; must not depend on `synth-dsp` or `synth-audio`), `synth-app` (composition root: menu bar, file panels, opening files, settings), `synth-macos` (open-document Apple events), `xtask`.
+
+**Rules.** The audio thread never allocates, locks, logs or does I/O. `unsafe` only in `synth-audio` and `synth-macos`, each block with a `SAFETY:` comment; forbidden elsewhere. Do not change `synth-core::contracts` or `synth-core::params` casually (locked). macOS-only dependencies go under `[target.'cfg(target_os = "macos")'.dependencies]` with a portable fallback. Versions are pinned in `[workspace.dependencies]`. Every control needs an accessible name (`synth-app/src/app/accessibility.rs` audits the whole window). The sequencer and project model count in ticks, PPQ 960.
+
+**Data** is in `~/Library/Application Support/Synth Lab/`; set `SYNTH_LAB_DATA_DIR` to a scratch folder when running the app to test it.

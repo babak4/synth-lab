@@ -1,8 +1,9 @@
 //! The real transport driver end to end without a device (plan R7.2): the driver feeds the
 //! sequencer through the `Controller`, the `AudioGraph` renders as a device callback would, and
-//! `pump` is called between callbacks as the UI frame loop does.
+//! `pump` is called between callbacks (or, in the last test, by the feeder thread alone).
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use synth_audio::graph::AudioGraph;
 use synth_audio::{Controller, RealEngine, SeqTransport};
@@ -198,4 +199,74 @@ fn unknown_tracks_and_removed_listeners_are_ignored() {
     r.transport.remove_listener(synth_core::contracts::ListenerId(0));
     r.run(2.0);
     assert_eq!(r.events(), vec![]);
+}
+
+/// A driver with the count-in requested before any device is open.
+fn counting_in() -> (Arc<Controller>, SeqTransport, RealEngine, Arc<Mutex<Vec<DriverEvent>>>) {
+    let c = Controller::new();
+    let engine = RealEngine::new(&c, sine_patch()).unwrap();
+    let mut transport = SeqTransport::new(Arc::clone(&c));
+    transport.update(&project(&[(69, 0, BEAT)], 2, false), &[("t0".to_owned(), engine.slot())]);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    transport.on_event(Box::new(move |e| sink.lock().unwrap().push(e)));
+    transport.start(Ticks(0), true);
+    (c, transport, engine, events)
+}
+
+/// One bar of count-in (2 s), then the song: nothing plays early and `Playing` arrives.
+fn assert_counts_in_then_plays(r: &mut Rig) {
+    r.run(1.0);
+    assert_eq!(r.engine.voice_states().len(), 0, "still counting in");
+    assert_eq!(r.events(), Vec::new());
+    r.run(1.3);
+    assert_eq!(r.events(), vec![DriverEvent::Playing]);
+    assert_eq!(r.engine.voice_states().len(), 1);
+}
+
+#[test]
+fn the_count_in_survives_audio_connecting_after_play() {
+    let (c, transport, engine, events) = counting_in();
+    let graph = c.connect(SR);
+    assert_counts_in_then_plays(&mut Rig { graph, transport, engine, events });
+}
+
+#[test]
+fn the_count_in_starts_again_when_the_device_changes_during_it() {
+    let (c, transport, engine, events) = counting_in();
+    let graph = c.connect(SR);
+    let mut r = Rig { graph, transport, engine, events };
+    r.run(0.5);
+    r.graph = c.connect(SR);
+    assert_counts_in_then_plays(&mut r);
+}
+
+/// Renders in real time (never faster), so the feeder thread has to keep up as it would for a
+/// device. Nothing here calls `pump`.
+fn run_in_real_time(graph: &mut AudioGraph, seconds: f64) -> Vec<f32> {
+    const BLOCK: usize = 480;
+    let mut left = Vec::new();
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    while left.len() < (seconds * SR) as usize {
+        graph.render(&mut buf, 2);
+        left.extend(buf.iter().step_by(2));
+        std::thread::sleep(Duration::from_secs_f64(BLOCK as f64 / SR));
+    }
+    left
+}
+
+#[test]
+fn the_feeder_keeps_the_song_playing_and_releasing_notes_on_its_own() {
+    // Three quarter notes of half a beat each: they sound 0.05-0.3, 0.55-0.8 and 1.05-1.3 s.
+    let p = project(&[(69, 0, BEAT / 2), (69, BEAT, BEAT / 2), (69, BEAT * 2, BEAT / 2)], 4, false);
+    let mut r = rig(&p);
+    let feeder = r.transport.spawn_feeder();
+    std::thread::sleep(Duration::from_millis(30)); // parked: `start` must wake it
+    r.transport.start(Ticks(0), false);
+    let out = run_in_real_time(&mut r.graph, 1.4);
+    let at = |from: f64, to: f64| rms(&out[(from * SR) as usize..(to * SR) as usize]);
+    assert!(at(1.1, 1.25) > 0.01, "the third note plays: {}", at(1.1, 1.25));
+    assert!(at(0.9, 1.0) < 0.01, "the second note was released: {}", at(0.9, 1.0));
+    assert!(at(1.37, 1.4) < 0.01, "the third note was released: {}", at(1.37, 1.4));
+    drop(feeder); // joins the thread
 }

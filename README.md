@@ -1,6 +1,6 @@
 # Synth Lab
 
-Synth Lab is a browser-based subtractive synthesiser built to teach. Every section of the synth has a help button that explains what it does, how to hear it, and how professional synths go further. You play it with your computer keyboard, and a composition tool lets you record or draw multi-track loops.
+Synth Lab is a browser-based subtractive synthesiser built to teach. Every section of the synth has a help button that explains what it does, how to hear it, and how professional synths go further. You play it with your computer keyboard, and a composition tool lets you draw multi-track loops in a piano roll (recording from the keyboard is still to come).
 
 It is a static web app with no accounts, no cloud sync and no third-party tracking. Projects and presets are stored in your browser.
 
@@ -75,15 +75,70 @@ npm run content    # validate the help content in content/help/ (no make target)
 
 ### The Rust desktop port
 
-A native macOS version written in Rust is being built in `desktop/`, following `docs/rust-desktop-port-plan.md`. Phases R0 (workspace, parameter registry and contracts), R1 (the pure core: undo history, sequencer plan, piano-roll geometry and editing, project files, visualisation maths, voice allocator and the help content validator), R2 (the DSP engine, rendered offline: oscillators, filter, envelopes, LFO, effects, master chain, voices and engine, mixer, sequencer and metronome), R3 (the real-time audio host on CoreAudio through cpal, with lock-free queues to the audio thread, plus a live benchmark), R4 (the UI shell with tabs, menus and pinned output and keyboard zones, the control kit, and the app state stores) and R5 (the synth panel, the oscilloscope, spectrum and level meter, the envelope, filter and LFO plots, presets, the laptop and on-screen keyboards, and the wiring that plays them) R6 (the help drawer with the index, glossary tooltips, "Try this" experiments and animated diagrams, with the help content built into the app) and R7 (the composer: track list and arrangement overview, transport with metronome and count-in, the piano roll with mouse and keyboard editing, and the project menu with autosave) are in place. It needs [rustup](https://rustup.rs); the toolchain version is pinned in `desktop/rust-toolchain.toml`.
+A native macOS version, written in Rust, lives in `desktop/` and follows `docs/rust-desktop-port-plan.md`, whose "As built" notes record what each phase did. Phases R0 to R8 are built. It has not been released: signing with a Developer ID and notarisation have never been run, and several checks still need a person ("As built (R8)" in the plan lists them).
+
+It covers what the web app does, apart from a few gaps listed in the plan, with a macOS menu bar, open and save panels, and project files that can be opened from Finder. It is built for macOS 11 or later; that rests on checks of what the executable imports, as it has not been run on 11, or on an Intel Mac.
+
+#### Build and run
+
+You need [rustup](https://rustup.rs) and Xcode's command line tools; the Rust version is pinned in `desktop/rust-toolchain.toml`.
 
 ```bash
-make desktop        # build and open the desktop app [cd desktop && cargo run -p synth-app]
-make desktop-check  # rustfmt, clippy, tests, help content check and cargo deny (what CI runs) [cd desktop && cargo xtask check]
-cd desktop && cargo xtask render-presets  # WAV of every factory preset and "Try this" patch, in desktop/target/preset-renders/
-cd desktop && cargo run -p synth-audio --example play_note    # play a few notes on the default output
-cd desktop && cargo run -p synth-app --release -- --bench     # live capacity benchmark (8 tracks x 8 voices); --bench-offline needs no device
+make desktop                                      # build and open the app [cd desktop && cargo run -p synth-app]
+cd desktop && cargo run -p synth-app --release    # optimised build
 ```
+
+#### Test
+
+```bash
+cargo install cargo-deny --locked   # once; without it the check skips the licence and advisory step (CI requires it)
+make desktop-check                  # rustfmt, clippy, tests, help content check, cargo deny (what CI runs) [cd desktop && cargo xtask check]
+```
+
+No test needs an audio device or a display. Other tools, from `desktop/`:
+
+```bash
+cargo xtask render-presets                                    # WAV of every factory preset and "Try this" patch, in target/preset-renders/
+cargo run -p synth-audio --example play_note                  # play a few notes on the default output
+cargo run -p synth-app --release -- --bench --mute            # live capacity benchmark (8 tracks x 8 voices), silent; audible without --mute
+cargo run -p synth-app --release -- --bench-offline           # the same load without an audio device
+```
+
+Measurements are in `docs/performance.md`, and the accessibility checks (with a VoiceOver script for a person) in `desktop/ACCESSIBILITY.md`.
+
+#### Bundle, sign and release
+
+```bash
+cd desktop
+rustup target add aarch64-apple-darwin x86_64-apple-darwin   # once, for the universal binary
+cargo xtask bundle            # target/bundle/Synth Lab.app and Synth-Lab-<version>.dmg, universal
+cargo xtask bundle --native   # this Mac's architecture only; quicker
+```
+
+These are ad-hoc signed, which is enough on your own Mac; expect macOS to block a downloaded copy. A release is signed with a Developer ID and notarised, either from CI (push a `desktop-v<version>` tag, which drafts a GitHub release) or from a Mac that holds the certificate:
+
+```bash
+NOTARY_PROFILE=synth-lab cargo xtask bundle --sign "Developer ID Application: Your Name (TEAMID1234)" --notarise
+```
+
+`desktop/RELEASING.md` has the one-time setup, the CI secrets and what to check before publishing.
+
+#### Where its data lives
+
+In `~/Library/Application Support/Synth Lab/`:
+
+| File | Holds |
+| --- | --- |
+| `project.json` | the autosaved project |
+| `project.backup.json` | a copy of an autosave that could not be read |
+| `presets/<id>.json` | your presets, one file each |
+| `settings.json` | the open tab, and whether the project has changes not saved to a file |
+
+Set `SYNTH_LAB_DATA_DIR` to use another folder, for example to try the app without touching your work: `SYNTH_LAB_DATA_DIR=/tmp/synth-lab make desktop`. Project files (`*.synthlab.json`) go wherever you save them, and are the same format as the web app's. The two apps do not share storage: move presets between them with **Export** and **Import…**.
+
+To open a project from Finder, use **Open With > Synth Lab** or drop the file on the Dock icon. A double click opens it only if you have made Synth Lab the default for all `.json` files, because macOS goes by the last extension.
+
+However you open a project (Finder, **File > Open** or a drop on the window), the desktop app asks first if the current one has changes not saved to a file. The web app does not ask on Open or drop.
 
 ## Technology
 
@@ -120,7 +175,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 **Next**
 
-- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 to R7 done (milestones M2 and M3 still need a check on a Mac), phase R8 (the macOS release) next
+- [ ] Native macOS app in Rust (`docs/rust-desktop-port-plan.md`): phases R0 to R8 built. Before a release: Developer ID signing and notarisation, VoiceOver, a run on an M1, on-screen checks and the listening checks (milestones M1 to M3)
 - [ ] Composition tool: recording from the keyboard (with quantise) and a velocity lane
 - [ ] Help content for typed values, the tabbed layout and the composition tool
 - [ ] Accessibility pass, performance profiling on target hardware (including an M1 MacBook Air), cross-browser test suite
@@ -140,7 +195,7 @@ Based on the implementation plan (`synth-lab-implementation-plan.md`).
 
 ## Status
 
-Synth Lab is in development. The synth, keyboard, presets and help are working and tested. The composition tool is not built yet.
+Synth Lab is in development. The synth, keyboard, presets, help and composition tool are working and tested. Recording from the keyboard and the velocity lane are not built yet.
 
 ## License
 

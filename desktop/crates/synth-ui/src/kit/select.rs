@@ -58,6 +58,7 @@ impl Widget for Select<'_> {
                         for o in options {
                             ui.selectable_value(value, o.value, o.label);
                         }
+                        super::reveal_focused(ui);
                     });
                 let open = inner.inner.is_some();
                 let mut response = inner.response.accessible_name(def.label);

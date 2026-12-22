@@ -58,7 +58,7 @@ fn strip(state: Strip) -> Harness<'static, Strip> {
                 meter: s.meter,
                 held_hz: Some(440.0),
                 a4: 440.0,
-                running: s.running,
+                animate: s.running,
             };
             if visualisers::output_strip(ui, &input).reset_clip {
                 s.resets += 1;

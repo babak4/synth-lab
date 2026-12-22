@@ -9,9 +9,11 @@
 //! them. Like the shell, the zone owns no app state: it draws a [`KeyboardZoneModel`] and returns
 //! [`KeyboardZoneAction`]s.
 
-use egui::accesskit::Role;
+use egui::accesskit::{self, Role};
 use egui::scroll_area::ScrollSource;
-use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{
+    Align2, FontId, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
 use synth_core::contracts::events::{AppEvent, NoteSource};
 use synth_core::contracts::time::Seconds;
 use synth_core::keyboard::{
@@ -22,7 +24,7 @@ use synth_core::params::ParamId;
 use synth_core::pitch::note_name;
 
 use crate::kit::{HelpButton, Slider};
-use crate::theme;
+use crate::theme::{self, piano_keys};
 
 /// What the zone draws, filled by the app from its stores.
 #[derive(Debug, Clone, Default)]
@@ -61,15 +63,19 @@ pub const SCREEN_KEYBOARD_LABEL: &str =
 pub fn keyboard_zone(ui: &mut Ui, model: &KeyboardZoneModel) -> Vec<KeyboardZoneAction> {
     let mut actions = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(theme::space::L, theme::space::M);
-        live_indicator(ui, model.live);
-        note_readout(ui, model);
+        ui.spacing_mut().item_spacing = vec2(theme::space::M, theme::space::S);
+        // One row of controls above the keys, as low as it can be: the tabs need the height.
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            live_indicator(ui, model.live);
+            note_readout(ui, model);
+        });
         let mut octave = f64::from(model.octave);
-        if ui.add(Slider::new(ParamId::KbdOctave, &mut octave).no_help()).changed() {
+        if ui.add(Slider::new(ParamId::KbdOctave, &mut octave).no_help().compact()).changed() {
             actions.push(KeyboardZoneAction::SetGlobal(ParamId::KbdOctave, octave));
         }
         let mut velocity = f64::from(model.velocity);
-        if ui.add(Slider::new(ParamId::KbdVelocity, &mut velocity).no_help()).changed() {
+        if ui.add(Slider::new(ParamId::KbdVelocity, &mut velocity).no_help().compact()).changed() {
             actions.push(KeyboardZoneAction::SetGlobal(ParamId::KbdVelocity, velocity));
         }
         ui.add(HelpButton::new("keyboard", "Keyboard"));
@@ -134,7 +140,12 @@ struct Gesture {
     scrolled_for: Option<i32>,
     /// A scroll button asked for this offset.
     pending_offset: Option<f32>,
+    /// A key pressed through a screen reader, and the egui time at which it is let go.
+    spoken: Option<(u8, f64)>,
 }
+
+/// How long a key pressed through a screen reader sounds, in seconds.
+const SPOKEN_PRESS_SECONDS: f64 = 0.5;
 
 const SCROLL_STEP: f32 = 240.0;
 
@@ -186,42 +197,46 @@ pub fn screen_keyboard(ui: &mut Ui, model: &KeyboardZoneModel) -> Vec<KeyboardZo
     actions
 }
 
-/// Draws the keys and runs the pointer gesture. Returns the keyboard's rectangle.
-fn keys(
-    ui: &mut Ui,
-    id: Id,
+/// One key, with the computer key that plays it and, on each white C, its note name.
+fn paint_key(painter: &Painter, r: Rect, pitch: u8, black: bool, down: bool, label: Option<&str>) {
+    let fill = match (black, down) {
+        (_, true) => piano_keys::HELD,
+        (false, false) => piano_keys::WHITE,
+        (true, false) => piano_keys::BLACK,
+    };
+    let edge = Stroke::new(1.0, piano_keys::EDGE);
+    painter.rect(r, if black { 2 } else { 0 }, fill, edge, StrokeKind::Inside);
+    if let Some(label) = label {
+        let colour = match (black, down) {
+            (_, true) => piano_keys::HELD_LABEL,
+            (true, false) => piano_keys::BLACK_LABEL,
+            (false, false) => piano_keys::WHITE_LABEL,
+        };
+        let at = pos2(r.center().x, r.max.y - 6.0);
+        painter.text(at, Align2::CENTER_BOTTOM, label, FontId::proportional(10.0), colour);
+    }
+    if !black && pitch.is_multiple_of(12) {
+        let colour = if down { piano_keys::HELD_LABEL } else { piano_keys::NOTE_NAME };
+        let at = pos2(r.center().x, r.max.y - 22.0);
+        let name = note_name(f64::from(pitch));
+        painter.text(at, Align2::CENTER_BOTTOM, name, FontId::proportional(9.0), colour);
+    }
+}
+
+/// Press plays, dragging across keys is a glissando, leaving or letting go releases.
+fn pointer_gesture(
+    ui: &Ui,
+    response: &Response,
     layout: &KeyboardLayout,
-    model: &KeyboardZoneModel,
     g: &mut Gesture,
     actions: &mut Vec<KeyboardZoneAction>,
-) -> Rect {
-    let (rect, response) = ui.allocate_exact_size(vec2(layout.width, layout.height), Sense::click_and_drag());
-    response.widget_info(|| WidgetInfo::labeled(Role::Group, true, SCREEN_KEYBOARD_LABEL));
-
-    // The gesture: press plays, dragging across keys is a glissando, leaving or letting go releases.
-    let clip = ui.clip_rect();
+    start: &dyn Fn(u8, &mut Vec<KeyboardZoneAction>),
+    end: &dyn Fn(u8, &mut Vec<KeyboardZoneAction>),
+) {
+    let (rect, clip) = (response.rect, ui.clip_rect());
     let (pos, primary_down) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
     let under =
         pos.filter(|p| clip.contains(*p)).and_then(|p| pitch_at(layout, p.x - rect.min.x, p.y - rect.min.y));
-    let now = model.now;
-    let start = |pitch: u8, actions: &mut Vec<KeyboardZoneAction>| {
-        actions.push(KeyboardZoneAction::Gesture);
-        actions.push(KeyboardZoneAction::Event(AppEvent::NoteOn {
-            pitch,
-            velocity: model.velocity,
-            source: NoteSource::Onscreen,
-            audio_time: now,
-            track_id: None,
-        }));
-    };
-    let end = |pitch: u8, actions: &mut Vec<KeyboardZoneAction>| {
-        actions.push(KeyboardZoneAction::Event(AppEvent::NoteOff {
-            pitch,
-            source: NoteSource::Onscreen,
-            audio_time: now,
-            track_id: None,
-        }));
-    };
     if !g.active {
         if primary_down && response.is_pointer_button_down_on() {
             g.active = true;
@@ -246,10 +261,55 @@ fn keys(
         }
         g.active = false;
     }
+}
+
+/// Draws the keys and runs the pointer gesture. Returns the keyboard's rectangle.
+fn keys(
+    ui: &mut Ui,
+    id: Id,
+    layout: &KeyboardLayout,
+    model: &KeyboardZoneModel,
+    g: &mut Gesture,
+    actions: &mut Vec<KeyboardZoneAction>,
+) -> Rect {
+    // Not a Tab stop: there is nothing to do with it from the keyboard, which plays the notes
+    // directly.
+    let sense = Sense::CLICK | Sense::DRAG;
+    let (rect, response) = ui.allocate_exact_size(vec2(layout.width, layout.height), sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Group, true, SCREEN_KEYBOARD_LABEL));
+
+    let now = model.now;
+    let start = |pitch: u8, actions: &mut Vec<KeyboardZoneAction>| {
+        actions.push(KeyboardZoneAction::Gesture);
+        actions.push(KeyboardZoneAction::Event(AppEvent::NoteOn {
+            pitch,
+            velocity: model.velocity,
+            source: NoteSource::Onscreen,
+            audio_time: now,
+            track_id: None,
+        }));
+    };
+    let end = |pitch: u8, actions: &mut Vec<KeyboardZoneAction>| {
+        actions.push(KeyboardZoneAction::Event(AppEvent::NoteOff {
+            pitch,
+            source: NoteSource::Onscreen,
+            audio_time: now,
+            track_id: None,
+        }));
+    };
+    pointer_gesture(ui, &response, layout, g, actions, &start, &end);
+
+    // A press from a screen reader has no release, so the note is let go after a moment.
+    let time = ui.input(|i| i.time);
+    if let Some((pitch, until)) = g.spoken
+        && time >= until
+    {
+        end(pitch, actions);
+        g.spoken = None;
+    }
 
     // Drawing: whites, then blacks on top. Each key is an accessible button named by its note.
     let labels = labels_for_octave(model.octave, default_label);
-    let p = theme::palette(ui.ctx());
     let held = |pitch: u8| model.held.binary_search(&pitch).is_ok();
     for black in [false, true] {
         for k in layout.keys.iter().filter(|k| k.black == black) {
@@ -257,37 +317,21 @@ fn keys(
             let key = ui.interact(r, id.with(("key", k.pitch)), Sense::hover());
             let down = held(k.pitch);
             key.widget_info(|| WidgetInfo::selected(Role::Button, true, down, note_name(f64::from(k.pitch))));
+            ui.ctx().accesskit_node_builder(key.id, |b| b.add_action(accesskit::Action::Click));
+            if ui.input(|i| i.has_accesskit_action_request(key.id, accesskit::Action::Click)) {
+                if let Some((pitch, _)) = g.spoken.replace((k.pitch, time + SPOKEN_PRESS_SECONDS)) {
+                    end(pitch, actions);
+                }
+                start(k.pitch, actions);
+            }
             if !ui.is_rect_visible(r) {
                 continue;
             }
-            let painter = ui.painter();
-            let fill = match (black, down) {
-                (false, false) => Color32::from_rgb(0xfd, 0xfd, 0xfb),
-                (false, true) => p.accent_soft,
-                (true, false) => Color32::from_rgb(0x1d, 0x1d, 0x1d),
-                (true, true) => p.accent,
-            };
-            painter.rect(r, if black { 2 } else { 0 }, fill, Stroke::new(1.0, p.text), StrokeKind::Inside);
-            if let Some(label) = labels.get(&k.pitch) {
-                let colour = if black { Color32::from_gray(0xee) } else { Color32::from_gray(0x44) };
-                painter.text(
-                    pos2(r.center().x, r.max.y - 6.0),
-                    Align2::CENTER_BOTTOM,
-                    label,
-                    FontId::proportional(10.0),
-                    colour,
-                );
-            }
-            if !black && k.pitch % 12 == 0 {
-                painter.text(
-                    pos2(r.center().x, r.max.y - 22.0),
-                    Align2::CENTER_BOTTOM,
-                    note_name(f64::from(k.pitch)),
-                    FontId::proportional(9.0),
-                    Color32::from_gray(0x77),
-                );
-            }
+            paint_key(ui.painter(), r, k.pitch, black, down, labels.get(&k.pitch).map(|l| &**l));
         }
+    }
+    if let Some((_, until)) = g.spoken {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - time).max(0.0)));
     }
     rect
 }

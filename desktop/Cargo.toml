@@ -17,6 +17,7 @@ synth-dsp = { path = "crates/synth-dsp" }
 synth-audio = { path = "crates/synth-audio" }
 synth-state = { path = "crates/synth-state" }
 synth-ui = { path = "crates/synth-ui" }
+synth-macos = { path = "crates/synth-macos" }
 
 # External crates. Versions are pinned here and upgraded together (plan section 10).
 eframe = { version = "=0.38.1", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
@@ -27,12 +28,24 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 anyhow = "1.0.105"
+# MIT OR Apache-2.0; writes the app icon in `cargo xtask bundle` (already in the tree under eframe).
+png = "0.18.1"
 serde_yaml_ng = "0.10.0"
 proptest = "1.12.0"
 realfft = "3.5.1"
 assert_no_alloc = "1.1.2"
 cpal = "0.18.2"
 rtrb = "0.3.6"
+# MIT; native macOS open and save panels (R8).
+rfd = { version = "=0.18.0", default-features = false }
+# Apache-2.0 OR MIT; the native macOS menu bar (R8). No default features: they are GTK for Linux.
+muda = { version = "=0.22.3", default-features = false }
+# Apache-2.0; the windowing under eframe, named for the window handle and the macOS edited dot.
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+# Zlib OR Apache-2.0 OR MIT; Objective-C for synth-macos (R8), at the versions rfd and muda use.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -56,3 +69,9 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# What `cargo xtask bundle` ships. No `panic = "abort"`: the event bus catches a listener's panic.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

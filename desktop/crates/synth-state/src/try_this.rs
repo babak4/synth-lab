@@ -136,6 +136,11 @@ impl TryThisStore {
         self.play_note(now);
     }
 
+    /// Whether the demo note is sounding (so [`tick`](Self::tick) is still needed to end it).
+    pub fn sounding(&self) -> bool {
+        self.sounding.is_some()
+    }
+
     /// Ends the demo note once it has sounded for [`DEMO_NOTE_SECONDS`].
     pub fn tick(&mut self, now: Seconds) {
         if self.sounding.is_some_and(|(_, until)| now >= until) {

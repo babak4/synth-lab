@@ -166,6 +166,45 @@ fn keyboard_only_editing_updates_the_status_line() {
     assert_eq!(h.state().editor.project.selected_track().notes.len(), 1);
 }
 
+/// On the desktop Cmd+C, X and V (and the Edit menu) arrive as clipboard events, not key presses.
+#[test]
+fn clipboard_events_copy_cut_and_paste_the_selected_notes() {
+    let mut h = harness(with_notes(vec![n("a", 60, 0, 480)]));
+    h.get_by(|node| {
+        node.role() == Role::Group && node.label().is_some_and(|l| l.starts_with("Piano roll grid"))
+    })
+    .focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    let count = |h: &Harness<'_, Rig>| h.state().editor.project.selected_track().notes.len();
+
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(count(&h), 1);
+    h.state_mut().playhead = Some(960.0);
+    // The text is the system clipboard's and is not used: the roll pastes its own notes.
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(2);
+    assert_eq!(count(&h), 2);
+    h.event(egui::Event::Cut);
+    h.run_steps(2);
+    assert_eq!(count(&h), 1);
+    h.event(egui::Event::Paste("text from elsewhere".to_owned()));
+    h.run_steps(2);
+    assert_eq!(count(&h), 2);
+}
+
+#[test]
+fn clipboard_events_are_left_alone_while_the_grid_is_not_focused() {
+    let mut h = harness(with_notes(vec![n("a", 60, 0, 480)]));
+    for event in [egui::Event::Cut, egui::Event::Paste(String::new())] {
+        h.event(event);
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().editor.project.selected_track().notes.len(), 1);
+}
+
 #[test]
 fn arrows_are_left_alone_while_the_grid_is_not_focused() {
     let mut h = harness(Project::default());

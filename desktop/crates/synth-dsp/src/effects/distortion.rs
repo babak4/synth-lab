@@ -121,18 +121,22 @@ impl Biquad {
 #[derive(Debug, Clone, Copy)]
 struct Channel {
     up: [f64; PER_PHASE],
-    down: [f64; TAPS],
+    /// The last [`TAPS`] shaped samples, newest first from `at`. Each is kept twice, [`TAPS`]
+    /// apart, so they are always one slice: shifting them on every sample was the costliest copy
+    /// in the engine (plan R8.4).
+    down: [f64; 2 * TAPS],
+    at: usize,
     tone: Biquad,
 }
 
 impl Channel {
     fn new() -> Self {
-        Self { up: [0.0; PER_PHASE], down: [0.0; TAPS], tone: Biquad::default() }
+        Self { up: [0.0; PER_PHASE], down: [0.0; 2 * TAPS], at: 0, tone: Biquad::default() }
     }
 
     fn reset(&mut self) {
         self.up = [0.0; PER_PHASE];
-        self.down = [0.0; TAPS];
+        self.down = [0.0; 2 * TAPS];
         self.tone.reset();
     }
 
@@ -146,11 +150,26 @@ impl Channel {
             for (k, &xk) in self.up.iter().enumerate() {
                 acc += h[k * FACTOR + p] * xk;
             }
-            self.down.copy_within(0..TAPS - 1, 1);
-            self.down[0] = shape(acc * FACTOR as f64);
+            self.at = if self.at == 0 { TAPS - 1 } else { self.at - 1 };
+            let y = shape(acc * FACTOR as f64);
+            self.down[self.at] = y;
+            self.down[self.at + TAPS] = y;
         }
-        self.down.iter().zip(h).map(|(s, c)| s * c).sum()
+        dot(&self.down[self.at..self.at + TAPS], h)
     }
+}
+
+/// The sum of the products, in four running totals: one total makes every addition wait for the
+/// one before it.
+#[inline]
+fn dot(a: &[f64], b: &[f64; TAPS]) -> f64 {
+    let mut sums = [0.0; 4];
+    for (a, b) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        for i in 0..4 {
+            sums[i] += a[i] * b[i];
+        }
+    }
+    (sums[0] + sums[1]) + (sums[2] + sums[3])
 }
 
 /// Distortion effect; see the module docs.
@@ -230,6 +249,44 @@ impl Distortion {
                 let shaped = c.shape_oversampled(&self.h, x * pre) * POST_GAIN;
                 *s = (c.tone.tick(shaped) * wet + x * dry) as f32;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The oversampled shaper written plainly: shift both delay lines and sum in order. The one the
+    /// audio thread runs must give the same samples.
+    fn plain(h: &[f64; TAPS], up: &mut [f64; PER_PHASE], down: &mut [f64; TAPS], x: f64) -> f64 {
+        up.copy_within(0..PER_PHASE - 1, 1);
+        up[0] = x;
+        for p in 0..FACTOR {
+            let acc: f64 = up.iter().enumerate().map(|(k, &xk)| h[k * FACTOR + p] * xk).sum();
+            down.copy_within(0..TAPS - 1, 1);
+            down[0] = shape(acc * FACTOR as f64);
+        }
+        down.iter().zip(h).map(|(s, c)| s * c).sum()
+    }
+
+    #[test]
+    fn the_oversampled_shaper_matches_the_plain_form() {
+        let h = design_fir();
+        let mut channel = Channel::new();
+        let (mut up, mut down) = ([0.0; PER_PHASE], [0.0; TAPS]);
+        let mut seed = 1u32;
+        for round in 0..2 {
+            for n in 0..5000 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let x = (f64::from(seed) / f64::from(u32::MAX) - 0.5) * 3.0;
+                let want = plain(&h, &mut up, &mut down, x);
+                let got = channel.shape_oversampled(&h, x);
+                assert!((got - want).abs() < 1e-12, "round {round}, sample {n}: {got} {want}");
+            }
+            // And again after a reset.
+            channel.reset();
+            (up, down) = ([0.0; PER_PHASE], [0.0; TAPS]);
         }
     }
 }

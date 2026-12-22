@@ -6,7 +6,9 @@
 //! The JS app wrote to `IndexedDB` on timers. Here the caller passes the time in: call
 //! [`Persistence::update`] every frame (or when [`Persistence::next_deadline`] is due) and
 //! [`Persistence::flush`] on quit. Restore never fails: an unreadable file is copied to
-//! `project.backup.json`, a fresh project is started, and a notice says so.
+//! `project.backup.json`, a fresh project is started, and a notice says so. If the file cannot be
+//! read at all (permissions, an I/O error), nothing is written for the rest of the session, so
+//! what is in it is not lost.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -47,7 +49,8 @@ pub struct Persistence {
     max_wait_at: Option<Instant>,
     /// The project revision last seen while following; `None` when not following.
     following: Option<u64>,
-    last_written: Option<u64>,
+    /// The saved file could not be read, so it must not be written over.
+    blocked: bool,
     revision: u64,
 }
 
@@ -69,7 +72,7 @@ impl Persistence {
             debounce_at: None,
             max_wait_at: None,
             following: None,
-            last_written: None,
+            blocked: false,
             revision: 0,
         }
     }
@@ -107,28 +110,32 @@ impl Persistence {
     }
 
     /// Loads the saved project into `project`. Call once, before anything depends on the tracks.
-    pub fn restore(&mut self, project: &mut ProjectStore, now: Instant) {
+    /// True when a saved project was loaded; otherwise `project` is left as it was.
+    pub fn restore(&mut self, project: &mut ProjectStore, now: Instant) -> bool {
         let path = self.path();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => return, // first run: keep the fresh project
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return false, // first run: keep the fresh project
             Err(_) => {
+                self.blocked = true;
                 self.status = SaveStatus::Error;
                 self.notice = Some(STORAGE_UNAVAILABLE.to_owned());
                 self.bump();
-                return;
+                return false;
             }
         };
-        let parsed =
-            serde_json::from_str(&text).map_err(|_| ProjectFileError::NotJson).and_then(parse_project_data);
+        // Bytes that are not UTF-8 are not JSON either, so they are backed up like any corrupt file.
+        let parsed = serde_json::from_slice(&bytes)
+            .map_err(|_| ProjectFileError::NotJson)
+            .and_then(parse_project_data);
         match parsed {
             Ok(p) => {
                 project.load_project(p);
-                // What is on disk is what is in the store.
-                self.last_written = Some(project.project_revision());
+                // What is on disk is what is in the store: not a change to write back.
                 if self.following.is_some() {
                     self.following = Some(project.project_revision());
                 }
+                true
             }
             Err(error) => {
                 // Unreadable (corrupt, or from a newer version). Keep the bytes, then start fresh.
@@ -143,6 +150,7 @@ impl Persistence {
                 // The fresh project is already in the store; saving it replaces the unreadable copy.
                 self.dirty = true;
                 self.save(project, now);
+                false
             }
         }
     }
@@ -164,6 +172,9 @@ impl Persistence {
     /// Notices changes and writes when a timer is due. Call every frame.
     pub fn update(&mut self, project: &ProjectStore, now: Instant) {
         let Some(seen) = self.following else { return };
+        if self.blocked {
+            return;
+        }
         if project.project_revision() != seen {
             self.following = Some(project.project_revision());
             self.dirty = true;
@@ -199,12 +210,7 @@ impl Persistence {
             return;
         }
         self.dirty = false;
-        if self.last_written == Some(project.project_revision()) {
-            self.set_status(SaveStatus::Saved);
-            return;
-        }
         if self.write(project).is_ok() {
-            self.last_written = Some(project.project_revision());
             self.saved_at = Some(now);
             self.status = SaveStatus::Saved;
             self.bump();
@@ -465,5 +471,49 @@ mod tests {
         std::fs::create_dir_all(p.backup_path()).unwrap(); // a folder where the backup should go
         p.restore(&mut project, now);
         assert!(p.notice().unwrap().contains("could not be kept"));
+    }
+
+    #[test]
+    fn restoring_into_one_store_and_following_another_leaves_no_false_match() {
+        let (_d, mut p, mut restored, now) = setup("two-stores");
+        write_raw(&p, &serde_json::to_string(&saved_project()).unwrap());
+        p.restore(&mut restored, now);
+        let mut project = ProjectStore::new(restored.project().clone());
+        p.start(&project);
+        project.set_tempo(150.0); // its revision now equals the restored store's
+        p.flush(&project, now);
+        assert_eq!(saved(&p).unwrap().tempo, 150.0);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_backed_up_like_any_corrupt_file() {
+        let (_d, mut p, mut project, now) = setup("not-utf8");
+        let bad = b"{\"name\":\"\xff\"}";
+        std::fs::create_dir_all(p.path().parent().unwrap()).unwrap();
+        std::fs::write(p.path(), bad).unwrap();
+        p.restore(&mut project, now);
+        assert!(p.notice().unwrap().contains("not valid JSON"), "{:?}", p.notice());
+        assert_eq!(std::fs::read(p.backup_path()).unwrap(), bad);
+        assert_eq!(saved(&p).unwrap().name, "Untitled");
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_never_written_over() {
+        let (_d, mut p, mut project, now) = setup("read-error");
+        std::fs::create_dir_all(p.path()).unwrap(); // a folder where the file should be
+        p.restore(&mut project, now);
+        p.start(&project);
+        project.set_tempo(97.0);
+        p.update(&project, now);
+        assert_eq!(p.status(), SaveStatus::Error);
+        assert_eq!(p.next_deadline(), None);
+        assert!(p.notice().unwrap().contains("not saved automatically"));
+        // The error passes (the file is readable again): it still holds what it held.
+        std::fs::remove_dir(p.path()).unwrap();
+        std::fs::write(p.path(), "the unread project").unwrap();
+        p.update(&project, now + AUTOSAVE_MAX_WAIT);
+        p.flush(&project, now + AUTOSAVE_MAX_WAIT);
+        assert_eq!(std::fs::read_to_string(p.path()).unwrap(), "the unread project");
+        assert_eq!(p.status(), SaveStatus::Error);
     }
 }

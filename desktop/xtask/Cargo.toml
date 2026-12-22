@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Project tasks for the Synth Lab desktop workspace: cargo xtask check, check-content and render-presets"
+description = "Project tasks for the Synth Lab desktop workspace: cargo xtask check, check-content, bundle and render-presets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ synth-content.workspace = true
 synth-core.workspace = true
 synth-dsp.workspace = true
 serde_json.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true

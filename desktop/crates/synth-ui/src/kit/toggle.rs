@@ -60,7 +60,12 @@ impl Widget for Toggle<'_> {
                 let corner = CornerRadius::same(u8::MAX);
                 ui.painter().rect(rect, corner, fill, Stroke::new(1.0, p.border), StrokeKind::Inside);
                 let led = Pos2::new(rect.left() + 14.0, rect.center().y);
-                ui.painter().circle_filled(led, 4.0, if *value { p.accent } else { p.border });
+                // Filled when on, hollow when off: the state does not rest on colour alone.
+                if *value {
+                    ui.painter().circle_filled(led, 4.0, p.accent);
+                } else {
+                    ui.painter().circle_stroke(led, 3.25, Stroke::new(1.5, p.text_muted));
+                }
                 let text_pos = Pos2::new(led.x + 4.0 + space::S, rect.center().y - galley.size().y / 2.0);
                 ui.painter().galley(text_pos, galley, if enabled { p.text } else { p.text_muted });
                 super::paint_focus(ui, &response, rect, u8::MAX);

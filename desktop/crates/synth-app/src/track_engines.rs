@@ -12,6 +12,8 @@ use synth_audio::{Controller, RealEngine, RealTrackMixer};
 use synth_core::contracts::{Patch, Project, SynthEngine, TrackMixer, TrackSlot};
 use synth_state::{EngineBinding, PatchStore};
 
+use crate::note_router::Engines;
+
 #[derive(Debug)]
 struct Entry {
     id: String,
@@ -128,7 +130,12 @@ impl TrackEngines {
         self.mixer.slots()
     }
 
-    /// The selected track's engine: what the keyboard and the screen keyboard play.
+    /// The selected track, if it has an engine: where new notes go.
+    pub fn selected_id(&self) -> Option<&str> {
+        self.selected.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// The selected track's engine: what the panel's plots follow.
     pub fn selected_mut(&mut self) -> Option<&mut RealEngine> {
         let id = self.selected.as_ref()?.0.clone();
         self.mixer.engine_mut(&id)
@@ -149,6 +156,16 @@ impl TrackEngines {
         self.mixer.dispose();
         self.tracks.clear();
         self.selected = None;
+    }
+}
+
+impl Engines for TrackEngines {
+    fn track_ids(&self) -> Vec<String> {
+        self.tracks.iter().map(|e| e.id.clone()).collect()
+    }
+
+    fn engine(&mut self, track_id: &str) -> Option<&mut dyn SynthEngine> {
+        self.mixer.engine_mut(track_id).map(|e| e as &mut dyn SynthEngine)
     }
 }
 

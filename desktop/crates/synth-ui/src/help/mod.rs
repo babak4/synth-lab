@@ -14,11 +14,12 @@ pub mod render;
 #[cfg(test)]
 mod tests;
 
-use egui::{Button, Frame, RichText, Role, ScrollArea, Ui, WidgetInfo};
+use egui::{Button, Frame, RichText, Role, ScrollArea, Ui, UiBuilder, WidgetInfo};
 use synth_content::{EntryKind, HelpContent, HelpEntry, build_index};
 use synth_core::contracts::Preset;
 use synth_state::{AbSide, HelpStore, INDEX_ID, TryThisStore};
 
+use crate::kit;
 use crate::theme;
 
 /// What the drawer draws from.
@@ -84,6 +85,7 @@ pub fn drawer(ui: &mut Ui, model: &DrawerModel<'_>) -> Vec<HelpAction> {
             } else {
                 ui.label(format!("There is no help entry called “{current}”."));
             }
+            kit::reveal_focused(ui);
         });
         let y = output.state.clamped_offset().y;
         if !changed && y != model.help.scroll(current) {
@@ -114,7 +116,7 @@ fn header(ui: &mut Ui, help: &HelpStore, current: &str, actions: &mut Vec<HelpAc
 
 fn link(ui: &mut Ui, text: &str, id: &str, actions: &mut Vec<HelpAction>) {
     let p = theme::palette(ui.ctx());
-    if ui.add(egui::Link::new(RichText::new(text).color(p.accent))).clicked() {
+    if render::entry_link(ui, RichText::new(text).color(p.accent), id).clicked() {
         actions.push(HelpAction::Open(id.to_owned()));
     }
 }
@@ -154,9 +156,9 @@ impl render::AfterSection for TryThisCards<'_, '_> {
 fn entry_body(ui: &mut Ui, model: &DrawerModel<'_>, entry: &HelpEntry, actions: &mut Vec<HelpAction>) {
     let opened = if entry.front.kind == EntryKind::Section {
         let mut cards = TryThisCards { model, entry, actions: &mut *actions };
-        render::blocks(ui, &entry.blocks, &model.content.glossary, &mut cards)
+        render::blocks(ui, &entry.blocks, model.content, &mut cards)
     } else {
-        render::blocks(ui, &entry.blocks, &model.content.glossary, &mut ())
+        render::blocks(ui, &entry.blocks, model.content, &mut ())
     };
     if let Some(id) = opened {
         actions.push(HelpAction::Open(id));
@@ -190,38 +192,44 @@ fn try_this_cards(ui: &mut Ui, store: &TryThisStore, entry: &HelpEntry, actions:
     for (i, t) in entry.front.try_this.iter().enumerate() {
         let active = store.is_active(&entry.front.id, i);
         let frame = Frame::group(ui.style()).fill(if active { p.accent_soft } else { p.surface });
-        let card = frame.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(&t.title);
-            ui.label(&t.description);
-            ui.horizontal(|ui| {
-                if ui.button("Set it up").clicked() {
-                    actions.push(HelpAction::TrySetUp { entry_id: entry.front.id.clone(), index: i });
-                }
-                if active {
-                    let side = match store.showing() {
-                        AbSide::A => "A",
-                        AbSide::B => "B",
-                    };
-                    let name = match store.showing() {
-                        AbSide::B => "A/B: now hearing the experiment (B)",
-                        AbSide::A => "A/B: now hearing your sound from before (A)",
-                    };
-                    let ab = ui.button(format!("A/B  {side}"));
-                    ab.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                    if ab.clicked() {
-                        actions.push(HelpAction::TryToggle);
+        // Its buttons are its children in the accessibility tree, so each "Set it up" is told
+        // apart by the experiment it is in.
+        let card = UiBuilder::new()
+            .id_salt(("synth-ui::help::experiment", i))
+            .accessibility_role(Role::Article)
+            .accessibility_label(format!("Experiment: {}", t.title));
+        ui.scope_builder(card, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong(&t.title);
+                ui.label(&t.description);
+                ui.horizontal(|ui| {
+                    if ui.button("Set it up").clicked() {
+                        actions.push(HelpAction::TrySetUp { entry_id: entry.front.id.clone(), index: i });
                     }
-                    if ui.button("Play note").clicked() {
-                        actions.push(HelpAction::TryPlay);
+                    if active {
+                        let side = match store.showing() {
+                            AbSide::A => "A",
+                            AbSide::B => "B",
+                        };
+                        let name = match store.showing() {
+                            AbSide::B => "A/B: now hearing the experiment (B)",
+                            AbSide::A => "A/B: now hearing your sound from before (A)",
+                        };
+                        let ab = ui.button(format!("A/B  {side}"));
+                        ab.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+                        if ab.clicked() {
+                            actions.push(HelpAction::TryToggle);
+                        }
+                        if ui.button("Play note").clicked() {
+                            actions.push(HelpAction::TryPlay);
+                        }
+                        if ui.button("Undo").clicked() {
+                            actions.push(HelpAction::TryUndo);
+                        }
                     }
-                    if ui.button("Undo").clicked() {
-                        actions.push(HelpAction::TryUndo);
-                    }
-                }
+                });
             });
         });
-        let name = format!("Experiment: {}", t.title);
-        card.response.widget_info(|| WidgetInfo::labeled(Role::Article, true, &name));
     }
 }

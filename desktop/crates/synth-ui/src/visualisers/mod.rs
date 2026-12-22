@@ -8,7 +8,8 @@
 //!
 //! The JS app drives every canvas from one `requestAnimationFrame` loop (`raf-loop.ts`). Here the
 //! frame loop is egui's: [`request_repaint_while_running`] asks for the next frame once for every
-//! canvas, and only while audio runs, so a silent app draws nothing between input events.
+//! canvas, and only while there is something to animate (the app decides: audio on and something
+//! sounding or still falling), so a silent app draws nothing between input events.
 //! [`output_strip`] calls it, so the app need not, as the strip is pinned on every tab.
 
 mod geometry;
@@ -40,8 +41,8 @@ pub const VIZ_HEIGHT: f32 = 72.0;
 /// the bar in one go (`MAX_DT` in `raf-loop.ts`).
 pub const MAX_DT: f64 = 0.1;
 
-/// Asks egui for another frame while audio runs. One request serves every visualiser and plot;
-/// with audio off nothing is requested, and frames come only from input.
+/// Asks egui for another frame while `running`: there is something to animate. One request serves
+/// every visualiser and plot; otherwise nothing is requested, and frames come only from input.
 pub fn request_repaint_while_running(ctx: &Context, running: bool) {
     if running {
         ctx.request_repaint();

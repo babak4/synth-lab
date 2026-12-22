@@ -69,8 +69,9 @@ impl Controller {
     /// Builds a graph for a device running at `sample_rate`, replays the mirrored state into it and
     /// makes it the target of every later command. The previous graph's queues are dropped.
     pub fn connect(&self, sample_rate: f64) -> AudioGraph {
-        let (graph, mut link) = AudioGraph::new(sample_rate);
+        let (mut graph, mut link) = AudioGraph::new(sample_rate);
         let mut inner = self.lock();
+        graph.start_at_master_gain(inner.master_gain);
         let at = SampleTime(0);
         let push = |link: &mut GraphLink, m: Message| {
             // A new queue holds far more than one replay (3 messages per track plus 2).

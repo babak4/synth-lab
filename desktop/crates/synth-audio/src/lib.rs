@@ -22,4 +22,4 @@ pub mod view;
 pub use bridge::{Controller, RealEngine, RealTrackMixer};
 pub use graph::AudioGraph;
 pub use host::Host;
-pub use transport::SeqTransport;
+pub use transport::{Feeder, SeqTransport};

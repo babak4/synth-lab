@@ -6,7 +6,8 @@
 //! - `check-content`: validates `content/help/` at the repository root (shared with the JS app)
 //!   against the registry and the factory presets, as `npm run content` does (plan R1.8). Warnings
 //!   are printed; any error fails.
-//!
+//! - `bundle`: the macOS app and disk image, optionally signed and notarised (see [`bundle`], plan
+//!   R8.1 and R8.2).
 //! - `render-presets`: renders every factory preset and "Try this" patch to a WAV file in
 //!   `target/preset-renders/` for A/B listening against the JS app (plan milestone M1).
 
@@ -15,6 +16,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+mod bundle;
 mod render;
 
 const USAGE: &str = "usage: cargo xtask <task>
@@ -22,6 +24,9 @@ const USAGE: &str = "usage: cargo xtask <task>
 tasks:
   check           fmt, clippy -D warnings, tests, check-content, cargo deny
   check-content   validate content/help/ (help entries, glossary, \"Try this\" patches)
+  bundle [--native] [--sign <identity>] [--notarise]
+                  build Synth Lab.app and its .dmg in target/bundle/ (macOS; universal binary
+                  unless --native; signed ad-hoc unless --sign; see RELEASING.md)
   render-presets  render factory presets and \"Try this\" patches to WAV in target/preset-renders/";
 
 fn main() -> ExitCode {
@@ -47,6 +52,16 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("bundle") => match bundle::parse(env::args().skip(2)).and_then(|o| bundle::run(&o)) {
+            Ok(out) => {
+                eprintln!("built {}\nbuilt {}", out.app.display(), out.dmg.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("xtask: bundle: {e}");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             ExitCode::FAILURE

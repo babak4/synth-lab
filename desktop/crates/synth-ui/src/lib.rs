@@ -6,6 +6,7 @@ pub mod composer;
 pub mod help;
 pub mod keyboard;
 pub mod kit;
+pub mod panels;
 pub mod presets;
 pub mod project_menu;
 pub mod shell;

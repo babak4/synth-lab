@@ -75,6 +75,12 @@ impl std::fmt::Debug for Host {
 impl Host {
     /// A host for `controller`'s tracks. Nothing opens until [`AudioHost::start`].
     pub fn new(controller: Arc<Controller>) -> Host {
+        Self::with_buffer(controller, PREFERRED_BUFFER)
+    }
+
+    /// A host that asks the device for `buffer` frames per callback instead of
+    /// [`PREFERRED_BUFFER`]. A device that does not allow that many keeps its default.
+    pub fn with_buffer(controller: Arc<Controller>, buffer: u32) -> Host {
         let listeners: SharedListeners = Arc::default();
         lock(&listeners).state = Some(AudioHostState::Uninitialised);
         let (tx, rx) = mpsc::channel();
@@ -82,6 +88,7 @@ impl Host {
             controller: Arc::clone(&controller),
             listeners: Arc::clone(&listeners),
             requests: tx.clone(),
+            buffer,
         };
         let owner = std::thread::Builder::new()
             .name("synth-audio-owner".into())
@@ -168,6 +175,8 @@ struct Owner {
     controller: Arc<Controller>,
     listeners: SharedListeners,
     requests: Sender<Request>,
+    /// Frames per callback to ask for.
+    buffer: u32,
 }
 
 impl Owner {
@@ -252,9 +261,9 @@ impl Owner {
         let supported = device.default_output_config().map_err(err)?;
         let mut config = supported.config();
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size()
-            && (min..=max).contains(&PREFERRED_BUFFER)
+            && (min..=max).contains(&self.buffer)
         {
-            config.buffer_size = BufferSize::Fixed(PREFERRED_BUFFER);
+            config.buffer_size = BufferSize::Fixed(self.buffer);
         }
         let channels = usize::from(config.channels);
         let mut graph = self.controller.connect(f64::from(config.sample_rate));

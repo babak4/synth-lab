@@ -133,7 +133,12 @@ impl Widget for NumericReadout<'_> {
             if let Some(error) = &st.error {
                 ctx.accesskit_node_builder(field_id, |b| b.set_invalid(accesskit::Invalid::True));
                 let alert = ui.label(egui::RichText::new(error).size(font::SMALL).color(p.danger));
-                ctx.accesskit_node_builder(alert.id, |b| b.set_role(Role::Alert));
+                super::live_polite(ui, &alert);
+                ctx.accesskit_node_builder(alert.id, |b| {
+                    b.set_role(Role::Alert);
+                    // Only a label's value is read as its name; an alert needs one of its own.
+                    b.set_label(error.as_str());
+                });
             }
             response
         } else {
