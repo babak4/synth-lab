@@ -24,8 +24,8 @@ alloc-check = ["dep:assert_no_alloc"]
 [dev-dependencies]
 assert_no_alloc.workspace = true
 
-# The only crate allowed `unsafe`, and only with a comment and a review (plan 4.2 rule 5), so it
-# repeats the workspace lints with `unsafe_code` relaxed from forbid to deny.
+# Apart from synth-macos (Objective-C), the only crate allowed `unsafe`, and only with a comment and
+# a review (plan 4.2 rule 5), so it repeats the workspace lints with `unsafe_code` relaxed from forbid to deny.
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

@@ -27,6 +27,7 @@ serde_json.workspace = true
 muda.workspace = true
 rfd.workspace = true
 winit.workspace = true
+synth-macos.workspace = true
 
 [dev-dependencies]
 egui_kittest.workspace = true

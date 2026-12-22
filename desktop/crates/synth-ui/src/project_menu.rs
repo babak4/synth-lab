@@ -7,6 +7,9 @@
 //! knows whether it is saved. This module holds what the menu is in the middle of and the file the
 //! project was last opened from or saved to, which Save writes again.
 //!
+//! A file the system asks for (Finder, the command line) comes through
+//! [`ProjectMenu::open_requested`], which asks first when there are changes not saved to a file.
+//!
 //! Where the app has native panels ([`ProjectMenu::use_panels`]), Open and Save as ask for one
 //! (see [`crate::panels`]); elsewhere they take a typed path. A `.synthlab.json` file dropped on
 //! the window opens either way. The title is [`window_title`]; the file association comes with the
@@ -31,6 +34,8 @@ pub const PROJECT_NAME_LABEL: &str = "Project name";
 pub const OPEN_FIELD_LABEL: &str = "Open a project file";
 /// The accessible name of the path field in Save as.
 pub const SAVE_FIELD_LABEL: &str = "Save project to file";
+/// The accessible name of the button that lets a requested file replace unsaved changes.
+pub const DISCARD_AND_OPEN_LABEL: &str = "Discard and open";
 
 const FIELD_WIDTH: f32 = 320.0;
 
@@ -41,6 +46,23 @@ pub enum ProjectCommand {
     Open,
     Save,
     SaveAs,
+}
+
+/// What became of a file the system asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requested {
+    Opened,
+    /// There are changes not saved to a file, so the Project panel asks first.
+    Asked,
+    /// It could not be read or is not a project; the Project panel says why.
+    Failed,
+}
+
+/// What the Project panel is asking before it discards changes not saved to a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Question {
+    New,
+    Open(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +78,8 @@ enum Action {
     Rename(String),
     Command(ProjectCommand),
     ConfirmNew,
-    CancelNew,
+    ConfirmOpen(PathBuf),
+    CancelQuestion,
     DismissNotice,
     Submit,
     CancelDialog,
@@ -66,7 +89,7 @@ enum Action {
 #[derive(Debug, Default)]
 pub struct ProjectMenu {
     panel_open: bool,
-    confirming_new: bool,
+    question: Option<Question>,
     /// The name as typed; an empty name is not committed and reverts when the field loses focus.
     name_draft: Option<String>,
     dialog: Option<Dialog>,
@@ -115,11 +138,11 @@ impl ProjectMenu {
     ) {
         match command {
             ProjectCommand::New => {
-                if file.has_unsaved_changes(project) && !self.confirming_new {
+                if file.has_unsaved_changes(project) && self.question != Some(Question::New) {
                     self.panel_open = true;
-                    self.confirming_new = true;
+                    self.question = Some(Question::New);
                 } else {
-                    self.confirming_new = false;
+                    self.question = None;
                     self.file = None;
                     self.notice = None;
                     file.new_project(project);
@@ -198,6 +221,23 @@ impl ProjectMenu {
             let text = f.bytes().ok().and_then(|b| String::from_utf8(b).ok());
             self.open_read(location, text, project, file);
         }
+    }
+
+    /// Opens a file the system asked for, not one chosen in the app. With changes not saved to a
+    /// file, the Project panel asks first, as New project does.
+    pub fn open_requested(
+        &mut self,
+        path: &Path,
+        project: &mut ProjectStore,
+        file: &mut ProjectFileStore,
+    ) -> Requested {
+        if file.has_unsaved_changes(project) {
+            self.panel_open = true;
+            self.question = Some(Question::Open(path.to_path_buf()));
+            return Requested::Asked;
+        }
+        self.question = None;
+        if self.open_file(path, project, file) { Requested::Opened } else { Requested::Failed }
     }
 
     fn open_dialog(&mut self, dialog: Dialog) {
@@ -285,18 +325,8 @@ impl ProjectMenu {
                         actions.push(Action::Command(ProjectCommand::SaveAs));
                     }
                 });
-                if self.confirming_new {
-                    ui.group(|ui| {
-                        ui.label("Discard the changes that are not saved to a file?");
-                        ui.horizontal(|ui| {
-                            if ui.button("Start new project").clicked() {
-                                actions.push(Action::ConfirmNew);
-                            }
-                            if ui.button("Cancel").clicked() {
-                                actions.push(Action::CancelNew);
-                            }
-                        });
-                    });
+                if let Some(question) = &self.question {
+                    question_group(ui, question, actions);
                 }
                 if let Some(m) = message {
                     let p = theme::palette(ui.ctx());
@@ -372,11 +402,11 @@ impl ProjectMenu {
         match action {
             Action::TogglePanel => {
                 self.panel_open = !self.panel_open;
-                self.confirming_new = false;
+                self.question = None;
             }
             Action::ClosePanel => {
                 self.panel_open = false;
-                self.confirming_new = false;
+                self.question = None;
             }
             Action::Rename(name) => {
                 if !name.trim().is_empty() {
@@ -386,7 +416,11 @@ impl ProjectMenu {
             }
             Action::Command(c) => self.command(c, project, file),
             Action::ConfirmNew => self.command(ProjectCommand::New, project, file),
-            Action::CancelNew => self.confirming_new = false,
+            Action::ConfirmOpen(path) => {
+                self.question = None;
+                self.open_file(&path, project, file);
+            }
+            Action::CancelQuestion => self.question = None,
             Action::DismissNotice => persistence.dismiss_notice(),
             Action::CancelDialog => self.dialog = None,
             Action::Submit => self.submit(project, file),
@@ -433,6 +467,7 @@ impl ProjectMenu {
         };
         if opened {
             self.file = Some(path.to_path_buf());
+            self.question = None;
         } else {
             self.panel_open = true;
         }
@@ -470,6 +505,36 @@ impl ProjectMenu {
     fn set_notice(&mut self, file: &ProjectFileStore, message: Message) {
         self.notice = Some((message, file.revision()));
     }
+}
+
+/// The question before changes not saved to a file are discarded, with its two answers.
+fn question_group(ui: &mut Ui, question: &Question, actions: &mut Vec<Action>) {
+    let (text, answer, action) = match question {
+        Question::New => (
+            "Discard the changes that are not saved to a file?".to_owned(),
+            "Start new project",
+            Action::ConfirmNew,
+        ),
+        Question::Open(path) => (
+            format!(
+                "Discard the changes that are not saved to a file and open {}?",
+                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
+            ),
+            DISCARD_AND_OPEN_LABEL,
+            Action::ConfirmOpen(path.clone()),
+        ),
+    };
+    ui.group(|ui| {
+        ui.label(text);
+        ui.horizontal(|ui| {
+            if ui.button(answer).clicked() {
+                actions.push(action);
+            }
+            if ui.button("Cancel").clicked() {
+                actions.push(Action::CancelQuestion);
+            }
+        });
+    });
 }
 
 /// The window title: the project name. With `dot`, for windows that have no "document edited"
@@ -606,6 +671,99 @@ mod tests {
             assert_eq!(h.state().menu.file(), None);
             assert!(h.query_all_by_label_contains(says).next().is_some(), "{says}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn project_at(dir: &Path, name: &str, tempo: f64) -> PathBuf {
+        let path = dir.join(name);
+        let project = Project { tempo, ..Project::default() };
+        let text = synth_core::project_file::serialise_project(&project, "2026-05-05T10:00:00.000Z");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn request(h: &mut Harness<'static, State>, path: &Path) -> Requested {
+        let s = h.state_mut();
+        let outcome = s.menu.open_requested(path, &mut s.project, &mut s.file);
+        h.run_steps(3);
+        outcome
+    }
+
+    #[test]
+    fn a_requested_file_opens_at_once_when_nothing_is_unsaved() {
+        let dir = temp_dir("request");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let mut h = harness(&dir);
+        assert_eq!(request(&mut h, &path), Requested::Opened);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(!h.state().menu.is_open());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_requested_file_asks_before_discarding_unsaved_changes() {
+        let dir = temp_dir("request-unsaved");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(99.0);
+        assert_eq!(request(&mut h, &path), Requested::Asked);
+        assert_eq!(h.state().project.project().tempo, 99.0);
+        assert!(h.query_all_by_label_contains("open song.synthlab.json?").next().is_some());
+
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 99.0);
+        assert_eq!(h.state().menu.file(), None);
+        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
+
+        request(&mut h, &path);
+        h.get_by_label(DISCARD_AND_OPEN_LABEL).click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 72.0);
+        assert_eq!(h.state().menu.file(), Some(path.as_path()));
+        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_requested_file_that_cannot_be_read_says_why_and_changes_nothing() {
+        let dir = temp_dir("request-bad");
+        let mut h = harness(&dir);
+        assert_eq!(request(&mut h, &dir.join("gone.synthlab.json")), Requested::Failed);
+        assert_eq!(h.state().menu.file(), None);
+        assert!(h.query_all_by_label_contains("Could not read").next().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_project_replaces_the_question_about_a_requested_file() {
+        let dir = temp_dir("request-then-new");
+        let path = project_at(&dir, "song.synthlab.json", 72.0);
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(99.0);
+        request(&mut h, &path);
+        h.get_by_label("New project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, 99.0, "New asks about itself first");
+        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
+        h.get_by_label("Start new project").click();
+        h.run_steps(2);
+        assert_eq!(h.state().project.project().tempo, Project::default().tempo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_another_file_withdraws_the_question_about_a_requested_one() {
+        let dir = temp_dir("request-then-drop");
+        let asked = project_at(&dir, "asked.synthlab.json", 72.0);
+        let dropped = project_at(&dir, "dropped.synthlab.json", 64.0);
+        let mut h = harness(&dir);
+        h.state_mut().project.set_tempo(99.0);
+        request(&mut h, &asked);
+        drop_on(&mut h, dropped);
+        assert_eq!(h.state().project.project().tempo, 64.0);
+        assert!(h.query_by_label(DISCARD_AND_OPEN_LABEL).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

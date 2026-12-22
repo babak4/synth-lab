@@ -20,9 +20,11 @@
 //! Menus (R8): on macOS they are in the system menu bar (`menu.rs`) instead of in the window.
 //!
 //! Files (R8): the File menu and the project and preset menus share the native panels in
-//! `panels.rs` where there are any, and typed paths elsewhere.
+//! `panels.rs` where there are any, and typed paths elsewhere. Files that Finder or the command line
+//! ask for are opened by `open_files.rs`.
 
 mod menu;
+mod open_files;
 mod panels;
 
 use std::cell::RefCell;
@@ -60,6 +62,7 @@ use crate::note_router::NoteRouter;
 use crate::settings::{self, Settings};
 use crate::track_engines::TrackEngines;
 use menu::NativeMenu;
+use open_files::OpenSource;
 use panels::{EditedMark, FileChooser, PanelAnswer};
 
 /// How often a hidden window is asked to run `logic` while something is going on.
@@ -85,6 +88,10 @@ pub struct SynthLabApp {
     chooser: Option<Box<dyn FileChooser>>,
     /// The file panel on screen: what it is for, and its answer to come.
     panel: Option<(PanelPurpose, PanelAnswer)>,
+    /// Where files the system asks for come from.
+    open_source: Option<OpenSource>,
+    /// The file asked for and not yet opened.
+    open_request: Option<PathBuf>,
     /// The window's own "document edited" mark; without one the title has a dot.
     edited_mark: Option<EditedMark>,
     /// What `edited_mark` was last told.
@@ -165,6 +172,8 @@ impl SynthLabApp {
             title: String::new(),
             chooser: None,
             panel: None,
+            open_source: None,
+            open_request: None,
             edited_mark: None,
             edited: None,
             menu: None,
@@ -512,6 +521,7 @@ impl SynthLabApp {
     /// everything here is safe to do twice.
     fn background(&mut self, ctx: &egui::Context) {
         self.apply_menu(ctx);
+        self.drive_open_requests(ctx);
         let now = self.host.current_time();
         // The ui input is that of the last frame when hidden; the window state is current.
         let away = ctx.input(|i| !i.raw.focused || i.viewport().visible() == Some(false));
