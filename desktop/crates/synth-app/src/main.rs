@@ -40,7 +40,10 @@ fn main() -> anyhow::Result<()> {
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
             let mut app = app::SynthLabApp::new();
             #[cfg(target_os = "macos")]
-            app.attach_window(cc);
+            {
+                app.attach_window(cc);
+                app.install_native_menu(&cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     )

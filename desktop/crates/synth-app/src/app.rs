@@ -17,9 +17,12 @@
 //! synth. Opening an entry shows the tab its control is on. "Try this" demo notes go to the bus and
 //! the selected engine like any other note.
 //!
+//! Menus (R8): on macOS they are in the system menu bar (`menu.rs`) instead of in the window.
+//!
 //! Files (R8): the File menu and the project and preset menus share the native panels in
 //! `panels.rs` where there are any, and typed paths elsewhere.
 
+mod menu;
 mod panels;
 
 use std::cell::RefCell;
@@ -56,6 +59,7 @@ use synth_ui::visualisers::{self, EnvKind, OutputInput};
 use crate::note_router::NoteRouter;
 use crate::settings::{self, Settings};
 use crate::track_engines::TrackEngines;
+use menu::NativeMenu;
 use panels::{EditedMark, FileChooser, PanelAnswer};
 
 /// How often a hidden window is asked to run `logic` while something is going on.
@@ -85,6 +89,10 @@ pub struct SynthLabApp {
     edited_mark: Option<EditedMark>,
     /// What `edited_mark` was last told.
     edited: Option<bool>,
+    /// The system's menu bar; without one the window has its own.
+    menu: Option<Box<dyn NativeMenu>>,
+    /// Commands chosen in it, not yet applied.
+    menu_commands: Vec<MenuCommand>,
     help_content: HelpContent,
     help: HelpStore,
     try_this: TryThisStore,
@@ -159,6 +167,8 @@ impl SynthLabApp {
             panel: None,
             edited_mark: None,
             edited: None,
+            menu: None,
+            menu_commands: Vec::new(),
             help_content: HelpContent::embedded(),
             help: HelpStore::new(),
             try_this: TryThisStore::new(),
@@ -240,6 +250,7 @@ impl SynthLabApp {
             help_open: self.help.is_open(),
             can_undo: self.editor.history.can_undo(),
             can_redo: self.editor.history.can_redo(),
+            native_menu: self.menu.is_some(),
         }
     }
 
@@ -479,8 +490,16 @@ impl eframe::App for SynthLabApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+        // After the widgets, so the menu knows which text field has the keyboard now.
+        self.sync_menu(ui.ctx());
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.take_menu_clicks(ctx, raw_input);
+    }
+
+    /// Also runs when macOS ends the app itself (Quit in the Dock, logging out): winit passes
+    /// `applicationWillTerminate:` on as the event loop exiting, and eframe calls this.
     fn on_exit(&mut self) {
         self.save_settings();
         self.persistence.flush(&self.editor.project, Instant::now());
@@ -492,6 +511,7 @@ impl SynthLabApp {
     /// What must go on while no frame is drawn. eframe calls this before every frame too, so
     /// everything here is safe to do twice.
     fn background(&mut self, ctx: &egui::Context) {
+        self.apply_menu(ctx);
         let now = self.host.current_time();
         // The ui input is that of the last frame when hidden; the window state is current.
         let away = ctx.input(|i| !i.raw.focused || i.viewport().visible() == Some(false));
@@ -509,6 +529,7 @@ impl SynthLabApp {
         events.extend(self.transport.take_events());
         self.dispatch(events);
         self.sync_project(ctx);
+        self.sync_menu(ctx);
         self.keep_ticking(ctx);
     }
 
@@ -1123,6 +1144,18 @@ mod tests {
         note(&mut h, 60, true);
         render(&mut g, 5.0);
         assert_eq!((voices(&h, &first), voices(&h, &second)), (0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quitting from the Dock or logging out gives no frame after the last edit, only `on_exit`.
+    #[test]
+    fn exit_saves_the_last_edit_without_waiting_for_the_autosave_timer() {
+        let dir = temp_dir("app-exit-save");
+        let mut h = harness(SynthLabApp::with_data_dir(Some(dir.clone())));
+        h.run_steps(2);
+        h.state_mut().editor.project.set_tempo(97.0);
+        eframe::App::on_exit(h.state_mut());
+        assert_eq!(synth_state::persistence::read_saved(&dir).unwrap().tempo, 97.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,10 +1,11 @@
 //! The app shell and fixed-viewport tabbed layout (ports `App.tsx`, `Workspace.tsx`, `Zones.tsx`,
 //! `TopBar.tsx` and `OutputStrip.tsx`; plan R4.2, JS T2.1 and T2.7).
 //!
-//! From the top: the menu bar, the top bar, the tab bar, then the tab body, which is the only part
-//! that scrolls. The output strip and the keyboard zone are pinned at the bottom on every tab. The
-//! help drawer sits beside the tab body and above the pinned band, so opening it narrows the body;
-//! in a window narrower than [`DRAWER_OVERLAY_BELOW`] it floats over the body instead.
+//! From the top: the menu bar (unless the platform has its own), the top bar, the tab bar, then
+//! the tab body, which is the only part that scrolls. The output strip and the keyboard zone are
+//! pinned at the bottom on every tab. The help drawer sits beside the tab body and above the
+//! pinned band, so opening it narrows the body; in a window narrower than
+//! [`DRAWER_OVERLAY_BELOW`] it floats over the body instead.
 //!
 //! The shell owns no app state. It draws from a [`ShellModel`], calls [`ShellSlots`] for the
 //! content of each zone, and returns what the user asked for as [`ShellAction`]s, which the app
@@ -52,12 +53,16 @@ impl AudioStatus {
 
 /// What the shell draws from. The app fills it from its stores each frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about the app")]
 pub struct ShellModel {
     pub tab: TabId,
     pub audio: AudioStatus,
     pub help_open: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// The platform shows [`MENUS`] in its own menu bar and owns their shortcuts, so the shell
+    /// draws no menu bar and takes none.
+    pub native_menu: bool,
 }
 
 /// A request from the shell to the app.
@@ -212,9 +217,11 @@ impl ShellSlots for Placeholders {}
 
 /// Draws the whole window and returns what the user asked for this frame.
 pub fn show(ui: &mut Ui, model: &ShellModel, slots: &mut dyn ShellSlots) -> Vec<ShellAction> {
-    let mut actions = shortcut_actions(ui.ctx(), *model);
-
-    Panel::top("menu-bar").show(ui, |ui| menu_bar(ui, *model, &mut actions));
+    let mut actions = Vec::new();
+    if !model.native_menu {
+        actions = shortcut_actions(ui.ctx(), *model);
+        Panel::top("menu-bar").show(ui, |ui| menu_bar(ui, *model, &mut actions));
+    }
     Panel::top("top-bar").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.heading("Synth Lab");

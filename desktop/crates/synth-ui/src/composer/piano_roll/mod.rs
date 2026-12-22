@@ -382,7 +382,16 @@ fn grid(
         });
         let events = ui.input(|i| i.events.clone());
         for e in events {
-            let Event::Key { key, pressed: true, modifiers, .. } = e else { continue };
+            // On the desktop Cmd (or Ctrl) with C, X or V arrives as a clipboard event, from the
+            // platform or from a native Edit menu, and never as a key press. The roll keeps its own
+            // clip, so the text of a paste is not used.
+            let (key, modifiers) = match e {
+                Event::Key { key, pressed: true, modifiers, .. } => (key, modifiers),
+                Event::Copy => (Key::C, egui::Modifiers::COMMAND),
+                Event::Cut => (Key::X, egui::Modifiers::COMMAND),
+                Event::Paste(_) => (Key::V, egui::Modifiers::COMMAND),
+                _ => continue,
+            };
             let Some(name) = dom_key(key, modifiers.shift) else { continue };
             let press = KeyPress { key: name, mods: pr_mods(modifiers) };
             let mut handled = false;
@@ -406,7 +415,8 @@ fn grid(
             if handled {
                 ui.input_mut(|i| {
                     i.events.retain(|ev| {
-                        !matches!(ev, Event::Key { key: k, modifiers: m, .. } if *k == key && *m == modifiers)
+                        *ev != e
+                            && !matches!(ev, Event::Key { key: k, modifiers: m, .. } if *k == key && *m == modifiers)
                     });
                 });
             }

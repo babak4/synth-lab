@@ -219,3 +219,25 @@ fn the_help_button_toggles_the_drawer() {
     harness.run();
     assert_eq!(take(&mut harness), [ShellAction::Menu(MenuCommand::ToggleHelp)]);
 }
+
+#[test]
+fn with_a_native_menu_the_window_has_no_menu_bar_and_takes_no_shortcuts() {
+    let model = ShellModel { native_menu: true, can_undo: true, can_redo: true, ..ShellModel::default() };
+    let mut harness = harness(model, DEFAULT_WINDOW_SIZE);
+    for title in ["File", "Edit", "View"] {
+        assert!(harness.query_by_role_and_label(Role::Button, title).is_none(), "{title}");
+    }
+    // Only the top bar's Help button is left.
+    harness.get_by_role_and_label(Role::Button, "Help");
+    for (modifiers, key) in [
+        (Modifiers::COMMAND, Key::Num2),
+        (Modifiers::COMMAND, Key::S),
+        (Modifiers::COMMAND, Key::Z),
+        (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+        (Modifiers::COMMAND, Key::Q),
+    ] {
+        harness.key_press_modifiers(modifiers, key);
+    }
+    harness.run();
+    assert_eq!(take(&mut harness), []);
+}
