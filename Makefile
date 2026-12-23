@@ -4,7 +4,7 @@
 .DEFAULT_GOAL := run
 PORT ?= 5173
 
-.PHONY: run install check test e2e clean desktop desktop-check
+.PHONY: run install check test e2e clean desktop desktop-check hooks
 
 run: node_modules/.package-installed
 	npm run dev -- --port $(PORT) --open
@@ -31,6 +31,10 @@ desktop:
 
 desktop-check:
 	cd desktop && cargo xtask check
+
+# Git hooks in .githooks/: a formatting check on commit, the desktop check on push.
+hooks:
+	git config core.hooksPath .githooks
 
 clean:
 	rm -rf node_modules dist test-results playwright-report

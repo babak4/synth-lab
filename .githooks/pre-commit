@@ -1,0 +1,32 @@
+#!/bin/sh
+# Formatting check for the staged Rust files of the desktop app. Switch on with `make hooks`;
+# skip once with `git commit --no-verify`.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+files=$(git diff --cached --name-only --diff-filter=ACMR -- 'desktop/*.rs')
+[ -n "$files" ] || exit 0
+
+PATH="$HOME/.cargo/bin:$PATH"
+cd desktop
+if ! command -v rustfmt >/dev/null 2>&1; then
+    echo "pre-commit: rustfmt not found. Install rustup, or commit with --no-verify." >&2
+    exit 1
+fi
+
+# Check what is staged, not what is in the working tree.
+printf '%s\n' "$files" | {
+    failed=0
+    while IFS= read -r file; do
+        # Reading standard input, rustfmt --check exits 0 even when it would change something,
+        # so a diff on standard output counts as a failure too.
+        if ! diff=$(git show ":$file" | rustfmt --edition 2024 --check) || [ -n "$diff" ]; then
+            echo "pre-commit: not formatted: $file" >&2
+            failed=1
+        fi
+    done
+    if [ "$failed" -ne 0 ]; then
+        echo "pre-commit: run \`cargo fmt --all\` in desktop/, then stage the changes." >&2
+    fi
+    exit "$failed"
+}

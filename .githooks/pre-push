@@ -1,0 +1,52 @@
+#!/bin/sh
+# Runs `cargo xtask check` before a push that changes the desktop app or the files it shares with
+# the web app. Switch on with `make hooks`; skip once with `git push --no-verify`.
+#
+# This is the only place the macOS-only code is compiled and tested: CI runs on Linux.
+# The check runs on the working tree, not on the commits being pushed.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+head=$(git rev-parse HEAD)
+needed=no
+other=no
+
+# True for a real object name, false for the all-zero one git uses for "none".
+exists() {
+    case $1 in *[!0]*) return 0 ;; *) return 1 ;; esac
+}
+
+# git passes one line per ref being pushed.
+while read -r _ local_sha _ remote_sha; do
+    exists "$local_sha" || continue # deleting a branch or tag
+    if exists "$remote_sha" && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        base=$remote_sha
+    else
+        # A new branch, or a remote tip we do not have: compare with where it left main.
+        base=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null || true)
+    fi
+    if [ -z "$base" ] || ! git diff --quiet "$base" "$local_sha" -- desktop content src/presets/factory-presets.json; then
+        needed=yes
+        [ "$(git rev-parse "$local_sha^{commit}")" = "$head" ] || other=yes
+    fi
+done
+
+[ "$needed" = yes ] || exit 0
+
+PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-push: cargo not found. Install rustup, or push with --no-verify." >&2
+    exit 1
+fi
+if [ "$other" = yes ]; then
+    echo "pre-push: warning: you are pushing something other than HEAD; the check runs on what is checked out." >&2
+fi
+if [ -n "$(git status --porcelain -- desktop content src/presets/factory-presets.json)" ]; then
+    echo "pre-push: warning: the check includes your uncommitted changes." >&2
+fi
+
+# Hooks can inherit these, and they would point any git command in the build at this repository.
+unset GIT_DIR GIT_WORK_TREE
+cd desktop
+echo "pre-push: running cargo xtask check" >&2
+cargo xtask check
