@@ -202,4 +202,4 @@ Synth Lab is in development. The synth, keyboard, presets, help and composition 
 
 ## License
 
-Not yet decided.
+[MIT](LICENSE).
