@@ -499,7 +499,7 @@ Content files are read from `content/help/` and embedded in the binary at build 
   - On screen: the menus and About panel, clicking through the file panels, the edited dot, the confirmation before opening over unsaved work (Open, a drop on the window, Finder), Finder's Open With, double click and Dock drop, the disk image window, and the look changes above.
   - In the real app: the shortcuts from a physical keyboard, a real Dock quit and logout, Cut, Copy and Paste inside a file panel, and the visualisers waking on a note and settling.
   - Listening: the A/B at M1, playing the instrument for M2, and the composer for M3 (play, edit at 5,000 notes, save and reopen). Unplugging headphones during playback (R3.1).
-  - A macOS 11 system (that the app launches and plays there is unproven), an Intel Mac, and a Linux build (the macOS code is behind `cfg`, but Linux was never compiled).
+  - A macOS 11 system (that the app launches and plays there is unproven), an Intel Mac, and running the app on Linux (CI compiles and tests it there, the macOS code being behind `cfg`).
 
 ### Phase R9: Remaining roadmap, built in Rust only
 
