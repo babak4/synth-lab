@@ -77,6 +77,7 @@ Plan and as-built notes: `docs/rust-desktop-port-plan.md` (task IDs R0.1 …). T
 
 ```bash
 make desktop                                # cargo run -p synth-app
+make bundle                                 # cargo xtask bundle, then deletes the build output except target/bundle/
 make desktop-check                          # cargo xtask check: rustfmt, clippy pedantic -D warnings, tests, help content, cargo deny (CI, on Linux)
 make hooks                                  # switch on .githooks/: format check on commit, desktop check on push
 cd desktop && cargo test -p synth-dsp       # one crate
